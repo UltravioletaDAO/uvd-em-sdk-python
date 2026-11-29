@@ -34,6 +34,7 @@ from .models import (
     PaymentEvent,
     PaymentTimeline,
     AgentReputation,
+    ReceivedRating,
     AgentIdentity,
     ReputationNetworkPreference,
     CrossChainReputation,
@@ -97,7 +98,7 @@ from uvd_x402_sdk.wallet import WalletAdapter, EnvKeyAdapter, OWSWalletAdapter
 # - pyproject.toml derives it at build time ([tool.hatch.version])
 # - client.py derives the User-Agent from it at runtime
 # Bump it HERE only; test_version.py enforces consistency.
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 __all__ = [
     # Client
@@ -123,6 +124,7 @@ __all__ = [
     "PaymentEvent",
     "PaymentTimeline",
     "AgentReputation",
+    "ReceivedRating",
     "AgentIdentity",
     "ReputationNetworkPreference",
     "CrossChainReputation",

@@ -37,7 +37,13 @@ class ReputationResource:
     async def get_agent(
         self, agent_id: int, *, network: str = "base"
     ) -> AgentReputation:
-        """Get reputation summary for an agent by ERC-8004 token ID."""
+        """Get an agent's reputation by ERC-8004 token ID.
+
+        The same number every Execution Market surface shows, with its
+        ``source``, age (``retrieved_at``), ``caveats``, ``tier_eligible`` and
+        the ratings the party received (``feedback``). ``count`` and ``score``
+        are ``None`` when not known; branch on them, never read them as 0.
+        """
         data = await self._client._request(
             "GET",
             f"/reputation/agents/{agent_id}",

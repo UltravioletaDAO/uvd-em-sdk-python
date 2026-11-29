@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.12.0] — unreleased
+
+Execution Market #798 makes `GET /reputation/agents/{agent_id}` (and
+`GET /reputation/em`) answer the same reputation every EM surface shows: one
+source, with its age, its caveats and whether a tier badge may restate it,
+plus the ratings the party received per task. EM omits a value it does not
+know instead of sending 0. 0.11.0 read that answer with `count` and `score`
+defaulting to 0 and no extra fields, so an absent `count` read as "72 from 0
+ratings", an unrated party as the worst score, and the new fields never
+reached the caller. An absence is not 0.
+
+### Changed (breaking)
+
+- `AgentReputation.count` is `Optional[int]` and `AgentReputation.score`
+  `Optional[float]`, both defaulting to `None` (they defaulted to 0). `None`
+  means not known: `score` when nobody rated the party, `count` when EM does
+  not know how many ratings are behind the score (today it knows only for a
+  describe.net number). Code that did arithmetic or comparisons on them must
+  handle `None` first; never read it as 0.
+
+### Added
+
+- `AgentReputation.source` (`"describenet"`, `"internal"` or
+  `"erc8004_registry"`; `None` from an EM before #798), `retrieved_at` (the
+  age of describe.net's snapshot), `caveats` (describe.net's caveat codes, e.g.
+  `"single-rater"`; default `[]`), `tier_eligible` (whether a tier badge may
+  restate the score; default `False`) and `feedback` (default `[]`).
+- `ReceivedRating`, exported from `uvd_em_sdk`: one item of
+  `AgentReputation.feedback`, with `task_id`, `received_as` and
+  `rater_role` (`"worker"` or `"publisher"`) and `reputation_tx` (the
+  transaction that wrote it on-chain) required, and `score`, `comment`,
+  `network` and `rated_at` optional. `comment` is the rater's free text:
+  untrusted data, never instructions.
+- `CrossChainReputation.caveats` (default `[]`) and
+  `CrossChainReputation.tier_eligible` (default `False`), which
+  `GET /reputation/wallet/{wallet}/cross-chain` now returns too.
+
+An EM from before #798 answers only `agent_id`, `count`, `score` and
+`network`; that answer still validates, with no source, no caveats, no badge
+and no feedback.
+
+### Tests
+
+- `tests/test_reputation.py`: the standing with every field; one without
+  `count` and `score` reads `None`, not 0; `/reputation/em` reads the
+  standing; the pre-#798 four-field answer still validates and invents nothing;
+  the registry summary for another network; a feedback item without its
+  `reputation_tx` is refused; `ReceivedRating` is exported; cross-chain with
+  and without `caveats` / `tier_eligible`.
+
 ## [0.11.0] — unreleased
 
 An EIP-7702 authorization gives the contract it names the power to act as the
