@@ -871,6 +871,15 @@ SOLANA_ENTRY = (
     "    },\n"
 )
 SOLANA_BY_A_CALL = '    "solana": _fake_config(),'
+UNREADABLE_PUBLIC = (
+    "UNREADABLE — origin/main: ['networks.json'] cannot be derived without "
+    "running Execution Market's code; --check on a clone names where"
+)
+UNREADABLE_FIX = (
+    "Fix: Execution Market writes what the SDK copies as literals, or "
+    "publishes the table resolved: vendor_em.py reads EM's code, it never "
+    "runs it"
+)
 
 
 def _with_an_entry_built_by_a_call(registry: str) -> tuple[str, int]:
@@ -920,14 +929,29 @@ def test_check_names_a_table_it_cannot_read_and_still_compares_the_rest(
         "['feedback-delegate.json']",
     ]
     assert lines[2].startswith("Fix: python scripts/vendor_em.py --em-repo")
-    assert lines[3:] == [
-        "UNREADABLE — origin/main: ['networks.json'] cannot be derived without "
-        "running Execution Market's code; --check on a clone names where",
-        "Fix: Execution Market writes what the SDK copies as literals, or "
-        "publishes the table resolved: vendor_em.py reads EM's code, it never "
-        "runs it",
-    ]
+    assert lines[3:] == [UNREADABLE_PUBLIC, UNREADABLE_FIX]
     assert "cC" * 20 not in result.stdout + public.stdout
+
+
+def test_check_is_red_when_a_table_it_cannot_read_is_all_it_finds(
+    em_clone, sdk_tree, tmp_path
+):
+    """Nothing else changed upstream: that file still has no answer, so the
+    run is not green, and does not say the bytes are the same."""
+    repo, pinned = em_clone
+    registry = repo / REGISTRY
+    text, _ = _with_an_entry_built_by_a_call(registry.read_bytes().decode("utf-8"))
+    registry.write_bytes(text.encode("utf-8"))
+    _fetched(repo, _commit(repo, tmp_path, "an entry built by a call"))
+
+    result = _check(sdk_tree, repo, "--public-log")
+
+    assert result.returncode == 1, result.stdout
+    assert _public(result, pinned) == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
+        UNREADABLE_PUBLIC,
+        UNREADABLE_FIX,
+    ]
 
 
 def test_vendoring_refuses_a_table_it_cannot_read(em_clone, sdk_tree, tmp_path):

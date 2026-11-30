@@ -27,8 +27,8 @@
   `--public-log`; each way of writing what the SDK copies as code is refused
   by its exact where; every entry it cannot read is named, never its value;
   an entry built by a call is `UNREADABLE` while a redeployed delegate is
-  still `UPSTREAM DRIFT`; a re-vendor refuses it and leaves `vendor/em/` as
-  it was; `--public-log` keeps red any finding said before the network
+  still `UPSTREAM DRIFT`, and red when it is all the check finds; a
+  re-vendor refuses it and leaves `vendor/em/` as it was; `--public-log` keeps red any finding said before the network
   failed.
 
 ## [0.12.0] — unreleased
