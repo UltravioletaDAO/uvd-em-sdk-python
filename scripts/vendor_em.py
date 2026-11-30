@@ -53,7 +53,8 @@ either is no:
      instead of proposing to vendor an older commit. Each file is derived on
      its own: one the ref writes as code where the SDK copies a literal
      (``NotLiteral``) is ``UNREADABLE`` and exits 1, and the others are still
-     compared.
+     compared, as are the networks it can read. A re-vendor derives every
+     file, so it waits until none is UNREADABLE.
 
 It prints file names and commits (and, on a clone, where a module stops
 being literal: the entry and its line), never EM data: EM is private, and the
@@ -184,7 +185,14 @@ class NotLiteral(SystemExit):
     running EM's code, which this script never does: vendoring refuses it,
     and ``--check`` names the file it cannot derive (UNREADABLE) and still
     compares the others. The message says where (entry and line), never the
-    value."""
+    value.
+
+    From ``parse_network_config``, with entries it could read: ``readable``
+    holds them and ``entries`` names the others, so ``--check`` still compares
+    the networks it can read."""
+
+    readable: dict[str, dict[str, Any]] | None = None
+    entries: tuple[Any, ...] = ()
 
 
 def _not_literal(where: str, node: ast.AST, what: str) -> NotLiteral:
@@ -259,14 +267,16 @@ def parse_network_config(source: str) -> dict[str, dict[str, Any]]:
             target = node.targets[0].id
         if target == "NETWORK_CONFIG" and node.value is not None:
             config: dict[str, dict[str, Any]] = {}
-            unreadable: list[str] = []
+            unreadable: dict[Any, str] = {}
             for name, entry in _dict_entries(node.value, "NETWORK_CONFIG"):
                 try:
                     config[name] = _network(entry, f"NETWORK_CONFIG[{name!r}]")
                 except NotLiteral as exc:
-                    unreadable.append(str(exc))
+                    unreadable[name] = str(exc)
             if unreadable:
-                raise NotLiteral("; ".join(unreadable))
+                refused = NotLiteral("; ".join(unreadable.values()))
+                refused.readable, refused.entries = config, tuple(unreadable)
+                raise refused
             return config
     raise SystemExit(f"NETWORK_CONFIG not found in {UPSTREAM['networks.json']}")
 
@@ -522,21 +532,39 @@ def check_upstream(
     Each file is derived on its own: one whose upstream writes as code what
     the SDK copies (NotLiteral) cannot be derived, and the others are still
     compared — a network table built by a call must not hide a redeployed
-    FeedbackDelegate.
+    FeedbackDelegate. Nor a change to a network the SDK has: the entries it
+    can read are compared too (``_read_part_changed``).
     """
     commit = resolve_commit(em_repo, ref)
     changed: list[str] = []
     unreadable: dict[str, str] = {}
     for name, path in UPSTREAM.items():
+        vendored = vendor_dir / name
         try:
             expected = derive(name, _git(em_repo, "show", f"{commit}:{path}"))
         except NotLiteral as exc:
             unreadable[name] = str(exc)
+            if _read_part_changed(exc, vendored):
+                changed.append(name)
             continue
-        vendored = vendor_dir / name
         if not vendored.is_file() or vendored.read_bytes() != expected:
             changed.append(name)
     return commit, changed, unreadable
+
+
+def _read_part_changed(exc: NotLiteral, vendored: Path) -> bool:
+    """Whether the NETWORK_CONFIG entries ``exc`` could read differ from what
+    ``vendored`` holds, the ones it could not read left out of both sides.
+    False when it read none (NETWORK_CONFIG itself is code)."""
+    if exc.readable is None:
+        return False
+    if not vendored.is_file():
+        return True
+    held = json.loads(vendored.read_bytes())
+    read = project_networks(exc.readable)
+    return render_json(
+        {k: v for k, v in held.items() if k not in exc.entries}
+    ) != render_json({k: v for k, v in read.items() if k not in exc.entries})
 
 
 def contains(em_repo: Path, ancestor: str, commit: str) -> bool:
@@ -612,7 +640,14 @@ def run_check(
         )
         return 1
     _, ahead, unreadable = check_upstream(em_repo, head, vendor_dir)
-    if ahead:
+    if ahead and unreadable:
+        say(f"UPSTREAM DRIFT — {seen}: a re-vendor would change {ahead}")
+        say(
+            "Fix: a re-vendor waits on the UNREADABLE line below: it derives "
+            "every file of vendor/em/, and refuses them all while one cannot be"
+        )
+        status = 1
+    elif ahead:
         say(f"UPSTREAM DRIFT — {seen}: a re-vendor would change {ahead}")
         commit = "<the sha --check names on a clone>" if public else head
         say(

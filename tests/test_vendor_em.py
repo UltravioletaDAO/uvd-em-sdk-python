@@ -614,6 +614,24 @@ def test_what_the_sdk_copies_written_as_code_is_refused(registry, where, what):
     assert str(refused.value) == f"{where} in {path} (line {line}) {what}"
 
 
+def test_a_value_on_several_lines_is_named_by_its_first():
+    """EM writes its ``or`` over two lines: the line named is where it starts."""
+    registry = (
+        "NETWORK_CONFIG = {\n"
+        '    "x": {\n'
+        '        "escrow": os.environ.get("FAKE_ESCROW", "").strip()\n'
+        "        or FAKE_DEFAULT_ESCROW,\n"
+        "    },\n"
+        "}\n"
+    )
+    with pytest.raises(vendor.NotLiteral) as refused:
+        vendor.parse_network_config(registry)
+    assert str(refused.value) == (
+        f"NETWORK_CONFIG['x']['escrow'] in {vendor.UPSTREAM['networks.json']}"
+        " (line 3) is a BoolOp, not a literal"
+    )
+
+
 def test_every_entry_it_cannot_read_is_named_by_where_never_by_value():
     """All of them at once, the readable ones left out; the line, never the
     code there (EM is private, and the message reaches a clone's log)."""
@@ -886,6 +904,10 @@ UNREADABLE_FIX = (
     "publishes the table resolved: vendor_em.py reads EM's code, it never "
     "runs it"
 )
+DRIFT_FIX_WAITS = (
+    "Fix: a re-vendor waits on the UNREADABLE line below: it derives every "
+    "file of vendor/em/, and refuses them all while one cannot be"
+)
 
 
 def _with_an_entry_built_by_a_call(registry: str) -> tuple[str, int]:
@@ -934,9 +956,48 @@ def test_check_names_a_table_it_cannot_read_and_still_compares_the_rest(
         "UPSTREAM DRIFT — origin/main: a re-vendor would change "
         "['feedback-delegate.json']",
     ]
-    assert lines[2].startswith("Fix: python scripts/vendor_em.py --em-repo")
-    assert lines[3:] == [UNREADABLE_PUBLIC, UNREADABLE_FIX]
+    assert lines[2:] == [DRIFT_FIX_WAITS, UNREADABLE_PUBLIC, UNREADABLE_FIX]
     assert "cC" * 20 not in result.stdout + public.stdout
+
+
+def test_check_compares_the_networks_it_can_read_beside_one_it_cannot(
+    em_clone, sdk_tree, tmp_path
+):
+    """While an entry is UNREADABLE, a change to a network the SDK has must
+    not hide behind it: the entries it can read are compared, the one it
+    cannot left out of both sides."""
+    repo, pinned = em_clone
+    registry = repo / REGISTRY
+    text, _ = _with_an_entry_built_by_a_call(registry.read_bytes().decode("utf-8"))
+    registry.write_bytes(text.replace('"0xA"', '"0xA2"').encode("utf-8"))
+    _fetched(repo, _commit(repo, tmp_path, "an entry by a call; base's USDC moves"))
+
+    result = _check(sdk_tree, repo, "--public-log")
+
+    assert result.returncode == 1, result.stdout
+    assert _public(result, pinned) == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
+        "UPSTREAM DRIFT — origin/main: a re-vendor would change ['networks.json']",
+        DRIFT_FIX_WAITS,
+        UNREADABLE_PUBLIC,
+        UNREADABLE_FIX,
+    ]
+
+
+def test_what_it_read_beside_what_it_could_not_leaves_those_out_of_both(tmp_path):
+    vendored = tmp_path / "networks.json"
+    vendored.write_bytes(vendor.render_json({"a": {"chain_id": 1}}))
+    refused = vendor.NotLiteral("fake")
+    refused.readable = {"a": {"chain_id": 1}, "b": {"chain_id": 2}}
+    refused.entries = ("b",)
+
+    assert not vendor._read_part_changed(refused, vendored)
+    refused.readable = {"a": {"chain_id": 3}}
+    assert vendor._read_part_changed(refused, vendored)
+    refused.readable = None  # NETWORK_CONFIG itself is code: nothing read
+    assert not vendor._read_part_changed(refused, vendored)
+    refused.readable = {"a": {"chain_id": 1}}
+    assert vendor._read_part_changed(refused, tmp_path / "gone.json")
 
 
 def test_check_is_red_when_a_table_it_cannot_read_is_all_it_finds(
@@ -1174,6 +1235,8 @@ PUBLIC_LINES = (
     r" Execution Market's code; --check on a clone names where",
     r"Fix: Execution Market writes what the SDK copies as literals, or publishes"
     r" the table resolved: vendor_em\.py reads EM's code, it never runs it",
+    r"Fix: a re-vendor waits on the UNREADABLE line below: it derives every file"
+    r" of vendor/em/, and refuses them all while one cannot be",
     r"ERROR — the check did not finish \([A-Za-z]+\); its message is left out of"
     r" a public log, it may quote Execution Market\. Run it on a clone: python"
     r" scripts/vendor_em\.py --em-repo <EM clone> --check",

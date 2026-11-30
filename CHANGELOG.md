@@ -16,22 +16,26 @@
   copied value that is a name or an `or`, a `**` spread, a key that is code),
   is `NotLiteral`: a re-vendor refuses it, by entry and line, instead of
   guessing, and `--check` names the file `UNREADABLE` (exit 1) and still
-  compares the others, so a network table it cannot read does not hide a
-  redeployed FeedbackDelegate. `--public-log` prints a fixed line, without
-  the where. `docs/em-drift-check.md` says what to do with it.
+  compares the other files and the networks it can read, so a network table
+  it cannot read does not hide a redeployed FeedbackDelegate nor a change to
+  a network the SDK has. A re-vendor derives every file, so while one is
+  `UNREADABLE` the `UPSTREAM DRIFT` line's `Fix:` says it waits.
+  `--public-log` prints fixed lines, without the where.
+  `docs/em-drift-check.md` says what to do with it.
 
 ### Tests
 
 - `tests/test_vendor_em.py`: code in values the SDK never copies, of an entry
   and of a token, yields the same copy and a green `--check`, plain and
   `--public-log`; each way of writing what the SDK copies as code is refused
-  by its exact where; every entry it cannot read is named, never its value;
-  an entry built by a call is `UNREADABLE` while a redeployed delegate is
+  by its exact where, a value on several lines by its first; every entry it
+  cannot read is named, never its value; an entry built by a call is
+  `UNREADABLE` while a redeployed delegate, or a network the SDK has, is
   still `UPSTREAM DRIFT`, and red when it is all the check finds; a
-  re-vendor refuses it and leaves `vendor/em/` as it was; `--public-log` keeps red any finding said before the network
-  failed.
+  re-vendor refuses it and leaves `vendor/em/` as it was; `--public-log`
+  keeps red any finding said before the network failed.
 
-## [0.12.0] — unreleased
+## [0.12.0] — 2026-11-30
 
 Execution Market #798 makes `GET /reputation/agents/{agent_id}` answer the
 same reputation every EM surface shows: one source, with its age, its caveats
