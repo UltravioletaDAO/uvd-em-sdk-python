@@ -956,6 +956,9 @@ def test_check_names_a_table_it_cannot_read_and_still_compares_the_rest(
         f"Market's code: NETWORK_CONFIG['solana'] in {REGISTRY.as_posix()} "
         f"(line {line}) is a Call, not a dict literal"
     )
+    # Why, on a clone: that ref has no resolved registry (EM#803).
+    seen = unreadable.split(": ['networks.json']")[0].removeprefix("UNREADABLE — ")
+    assert vendor.fallback_note(seen) in result.stdout.splitlines()
     lines = _public(public, pinned)
     assert lines[:2] == [
         f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
