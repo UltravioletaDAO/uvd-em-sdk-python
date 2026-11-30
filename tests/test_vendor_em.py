@@ -525,6 +525,111 @@ def test_a_backend_without_network_config_is_refused():
         vendor.parse_network_config("OTHER_CONFIG = {}\n")
 
 
+#: What EM's registry grew after the pin, on values the SDK never copies: an
+#: env lookup with a fallback (an ``or``: the BoolOp ast.literal_eval refused,
+#: and every weekly run with it), a helper's answer, a flag computed from
+#: another. Only the shape is EM's; none of it is evaluated.
+CODE_THE_SDK_NEVER_COPIES = (
+    '        "deployment_contract": os.environ.get("FAKE_CONTRACT", "").strip()\n'
+    "        or FAKE_DEFAULT_CONTRACT,\n"
+    '        "fee_recipient": _from_env("FAKE_FEE_RECIPIENT"),\n'
+    '        "testnet": not PRODUCTION,\n'
+)
+NOTE_LINE = '        "internal_note": "not for the public repository",\n'
+USDC_TAIL = '"version": "2", "decimals": 6}'
+
+
+def _with_code_the_sdk_never_copies(registry: str) -> str:
+    """FAKE_REGISTRY with code in values the SDK never copies, of an entry
+    and of a token."""
+    assert registry.count(NOTE_LINE) == registry.count(USDC_TAIL) == 1
+    return registry.replace(NOTE_LINE, NOTE_LINE + CODE_THE_SDK_NEVER_COPIES).replace(
+        USDC_TAIL, USDC_TAIL[:-1] + ', "payment_enabled": not TESTNET}'
+    )
+
+
+def test_a_value_the_sdk_never_copies_may_be_code():
+    """Only NETWORK_KEYS and TOKEN_KEYS are evaluated: code anywhere else is
+    read past, not refused, and the copy is the same as without it."""
+    registry = _with_code_the_sdk_never_copies(FAKE_REGISTRY)
+    networks = vendor.project_networks(vendor.parse_network_config(registry))
+    assert networks == EXPECTED_NETWORKS
+
+
+def _one_entry(entry: str) -> str:
+    """A registry whose NETWORK_CONFIG holds one entry, ``x``, on line 2."""
+    return "NETWORK_CONFIG = {\n" + f'    "x": {entry},\n' + "}\n"
+
+
+_X = "NETWORK_CONFIG['x']"
+_USDC = f"{_X}['tokens']['USDC']"
+_CALL = "is a Call, not a literal"
+_NAME = "is a Name, not a literal"
+_CALL_NOT_A_DICT = "is a Call, not a dict literal"
+_SPREAD = "spreads another mapping (**)"
+
+
+#: What the SDK copies, written as code: refused, by where it is, not guessed.
+@pytest.mark.parametrize(
+    "registry, where, what",
+    [
+        (_one_entry("_fake_config(testnet=True)"), _X, _CALL_NOT_A_DICT),
+        (
+            _one_entry('{"chain_id": 1 if TESTNET else 2}'),
+            f"{_X}['chain_id']",
+            "is a IfExp, not a literal",
+        ),
+        (_one_entry('{"network_type": TYPE}'), f"{_X}['network_type']", _NAME),
+        (_one_entry('{"escrow": _configured("E")}'), f"{_X}['escrow']", _CALL),
+        (
+            _one_entry('{"operator": OPERATOR or None}'),
+            f"{_X}['operator']",
+            "is a BoolOp, not a literal",
+        ),
+        (_one_entry('{**BASE, "chain_id": 1}'), _X, _SPREAD),
+        (_one_entry("{CHAIN_ID: 1}"), f"a key of {_X}", _NAME),
+        (_one_entry('{"tokens": _tokens()}'), f"{_X}['tokens']", _CALL_NOT_A_DICT),
+        (_one_entry('{"tokens": {**USDC}}'), f"{_X}['tokens']", _SPREAD),
+        (_one_entry('{"tokens": {SYMBOL: {}}}'), f"a key of {_X}['tokens']", _NAME),
+        (_one_entry('{"tokens": {"USDC": _usdc()}}'), _USDC, _CALL_NOT_A_DICT),
+        (_one_entry('{"tokens": {"USDC": {**USDC}}}'), _USDC, _SPREAD),
+        (_one_entry('{"tokens": {"USDC": {"name": N}}}'), f"{_USDC}['name']", _NAME),
+        (_one_entry('{"tokens": {"USDC": {KEY: 6}}}'), f"a key of {_USDC}", _NAME),
+        ("NETWORK_CONFIG = fake_build()\n", "NETWORK_CONFIG", _CALL_NOT_A_DICT),
+        ("NETWORK_CONFIG = {**OTHER}\n", "NETWORK_CONFIG", _SPREAD),
+        ("NETWORK_CONFIG = {NAME: {}}\n", "a key of NETWORK_CONFIG", _NAME),
+    ],
+)
+def test_what_the_sdk_copies_written_as_code_is_refused(registry, where, what):
+    line = 2 if registry.startswith("NETWORK_CONFIG = {\n") else 1
+    with pytest.raises(vendor.NotLiteral) as refused:
+        vendor.parse_network_config(registry)
+    path = vendor.UPSTREAM["networks.json"]
+    assert str(refused.value) == f"{where} in {path} (line {line}) {what}"
+
+
+def test_every_entry_it_cannot_read_is_named_by_where_never_by_value():
+    """All of them at once, the readable ones left out; the line, never the
+    code there (EM is private, and the message reaches a clone's log)."""
+    registry = (
+        "NETWORK_CONFIG = {\n"
+        '    "a": _fake_config("PRIVATE_CANARY"),\n'
+        '    "b": {"chain_id": 1, "rpc_url": _rpc("PRIVATE_CANARY")},\n'
+        '    "c": {"escrow": ADDRESSES["PRIVATE_CANARY"]},\n'
+        "}\n"
+    )
+    path = vendor.UPSTREAM["networks.json"]
+
+    with pytest.raises(vendor.NotLiteral) as refused:
+        vendor.parse_network_config(registry)
+
+    assert str(refused.value) == (
+        f"NETWORK_CONFIG['a'] in {path} (line 2) is a Call, not a dict literal; "
+        f"NETWORK_CONFIG['c']['escrow'] in {path} (line 4) is a Subscript, "
+        "not a literal"
+    )
+
+
 def test_an_unknown_commit_is_refused(em_clone):
     repo, _ = em_clone
     with pytest.raises(SystemExit, match="git rev-parse"):
@@ -725,6 +830,132 @@ def test_check_is_green_when_upstream_yields_the_same_bytes(
     assert head != pinned
 
 
+def test_check_is_green_when_upstream_writes_as_code_only_what_it_never_copies(
+    em_clone, sdk_tree, tmp_path
+):
+    """Every weekly run from 2026-11-09 on said ERROR (ValueError): EM's
+    registry wrote, as code, values the SDK never copies, and the check
+    literal_eval'd the whole table. Read past, they yield the same bytes."""
+    repo, pinned = em_clone
+    registry = repo / REGISTRY
+    registry.write_bytes(
+        _with_code_the_sdk_never_copies(registry.read_bytes().decode("utf-8")).encode(
+            "utf-8"
+        )
+    )
+    _fetched(repo, _commit(repo, tmp_path, "values the SDK never copies are code"))
+
+    result = _check(sdk_tree, repo)
+    public = _check(sdk_tree, repo, "--public-log")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "same vendored bytes" in result.stdout
+    assert public.returncode == 0, public.stdout
+    assert _public(public, pinned) == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
+        "OK — origin/main: same vendored bytes, nothing to re-vendor",
+    ]
+
+
+#: An entry built by a helper, as one of EM's has been since the pin: its
+#: escrow is an env lookup, so what it holds is known only by running EM.
+CALL_HELPER = (
+    "def _fake_config():\n"
+    '    return {"network_type": "svm", "escrow": _configured("FAKE_ESCROW")}\n'
+    "\n\n"
+)
+SOLANA_ENTRY = (
+    '    "solana": {\n'
+    '        "network_type": "svm",\n'
+    '        "tokens": {"USDC": {"address": "So1", "name": "USD Coin", "decimals": 6}},\n'
+    "    },\n"
+)
+SOLANA_BY_A_CALL = '    "solana": _fake_config(),'
+
+
+def _with_an_entry_built_by_a_call(registry: str) -> tuple[str, int]:
+    """FAKE_REGISTRY with ``solana`` built by a call, and that entry's line."""
+    assert registry.count(SOLANA_ENTRY) == registry.count("NETWORK_CONFIG:") == 1
+    registry = registry.replace(
+        "NETWORK_CONFIG:", CALL_HELPER + "NETWORK_CONFIG:"
+    ).replace(SOLANA_ENTRY, SOLANA_BY_A_CALL + "\n")
+    return registry, registry.splitlines().index(SOLANA_BY_A_CALL) + 1
+
+
+def test_check_names_a_table_it_cannot_read_and_still_compares_the_rest(
+    em_clone, sdk_tree, tmp_path
+):
+    """A network table it cannot read must not blind the check to the other
+    files: here a redeployed FeedbackDelegate, the table the SDK lets an
+    EIP-7702 authorization point at. Red with both; on a clone, where."""
+    repo, pinned = em_clone
+    registry = repo / REGISTRY
+    text, line = _with_an_entry_built_by_a_call(registry.read_bytes().decode("utf-8"))
+    registry.write_bytes(text.encode("utf-8"))
+    record = repo / DELEGATES
+    record.write_bytes(
+        record.read_bytes().replace(FAKE_DELEGATE_A.encode(), b"0x" + b"cC" * 20)
+    )
+    head = _commit(repo, tmp_path, "an entry built by a call, and a new delegate")
+    _fetched(repo, head)
+
+    result = _check(sdk_tree, repo)
+    public = _check(sdk_tree, repo, "--public-log")
+
+    assert result.returncode == public.returncode == 1, result.stdout + result.stderr
+    assert "a re-vendor would change ['feedback-delegate.json']" in result.stdout
+    assert (
+        f"UNREADABLE — origin/main = {head[:12]}, committed "
+        in result.stdout.splitlines()[3]
+    )
+    assert result.stdout.splitlines()[3].endswith(
+        ": ['networks.json'] cannot be derived without running Execution "
+        f"Market's code: NETWORK_CONFIG['solana'] in {REGISTRY.as_posix()} "
+        f"(line {line}) is a Call, not a dict literal"
+    )
+    lines = _public(public, pinned)
+    assert lines[:2] == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
+        "UPSTREAM DRIFT — origin/main: a re-vendor would change "
+        "['feedback-delegate.json']",
+    ]
+    assert lines[2].startswith("Fix: python scripts/vendor_em.py --em-repo")
+    assert lines[3:] == [
+        "UNREADABLE — origin/main: ['networks.json'] cannot be derived without "
+        "running Execution Market's code; --check on a clone names where",
+        "Fix: Execution Market writes what the SDK copies as literals, or "
+        "publishes the table resolved: vendor_em.py reads EM's code, it never "
+        "runs it",
+    ]
+    assert "cC" * 20 not in result.stdout + public.stdout
+
+
+def test_vendoring_refuses_a_table_it_cannot_read(em_clone, sdk_tree, tmp_path):
+    """Vendored without the entry it cannot read, the SDK would drop a
+    network EM has: refused, by where, and vendor/em/ is left as it was."""
+    repo, _ = em_clone
+    registry = repo / REGISTRY
+    text, line = _with_an_entry_built_by_a_call(registry.read_bytes().decode("utf-8"))
+    registry.write_bytes(text.encode("utf-8"))
+    head = _commit(repo, tmp_path, "an entry built by a call")
+    vendored = sdk_tree / "vendor" / "em"
+    before = {path.name: path.read_bytes() for path in vendored.iterdir()}
+
+    result = subprocess.run(
+        [sys.executable, str(sdk_tree / "scripts" / "vendor_em.py")]
+        + ["--em-repo", str(repo), "--commit", head],
+        capture_output=True,
+        text=True,
+        env=_no_git_env(),
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        f"NETWORK_CONFIG['solana'] in {REGISTRY.as_posix()} (line {line}) is a Call"
+    ) in result.stderr
+    assert {path.name: path.read_bytes() for path in vendored.iterdir()} == before
+
+
 def test_check_reads_the_ref_it_is_given(em_clone, sdk_tree, tmp_path):
     """--upstream names the ref; origin/main is only the default."""
     repo, pinned = em_clone
@@ -909,6 +1140,10 @@ PUBLIC_LINES = (
     r" scripts/sync_enums\.py && python scripts/sync_feedback_delegates\.py && ruff"
     r" format \. \(the parity tests name what the SDK must follow\)",
     r"OK — origin/main: same vendored bytes, nothing to re-vendor",
+    rf"UNREADABLE — origin/main: {_NAMES} cannot be derived without running"
+    r" Execution Market's code; --check on a clone names where",
+    r"Fix: Execution Market writes what the SDK copies as literals, or publishes"
+    r" the table resolved: vendor_em\.py reads EM's code, it never runs it",
     r"ERROR — the check did not finish \([A-Za-z]+\); its message is left out of"
     r" a public log, it may quote Execution Market\. Run it on a clone: python"
     r" scripts/vendor_em\.py --em-repo <EM clone> --check",
@@ -1082,6 +1317,34 @@ def test_public_log_drops_whatever_else_the_check_writes(
         f"OK — vendor/em/ is exactly what SOURCE's commit ({pinned[:12]}) yields",
         "OK — origin/main: same vendored bytes, nothing to re-vendor",
     ]
+
+
+@pytest.mark.parametrize(
+    "said, status",
+    [
+        ("DRIFT — fake", 1),
+        ("UPSTREAM DRIFT — fake", 1),
+        ("UNREADABLE — fake", 1),
+        ("STALE — fake", 1),
+        ("OK — fake", vendor.EXIT_NETWORK),
+    ],
+)
+def test_public_log_keeps_any_finding_said_before_the_network_red(
+    tmp_path, capsys, monkeypatch, said, status
+):
+    """NETWORK is not drift only while nothing was found: whichever finding
+    the check said before EM stopped answering keeps the run red."""
+
+    def said_then_unreachable(em_repo, ref, say, public, vendor_dir):
+        say(said)
+        raise vendor.GitFailed(
+            "git show failed", "ssh: connect to host github.com: Connection timed out"
+        )
+
+    monkeypatch.setattr(vendor, "run_check", said_then_unreachable)
+
+    assert vendor.public_check(tmp_path, "origin/main", tmp_path) == status
+    assert capsys.readouterr().out.splitlines()[0] == said
 
 
 def test_public_log_is_only_meaningful_with_check(tmp_path):

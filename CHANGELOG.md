@@ -1,5 +1,36 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `scripts/vendor_em.py --check` finishes again against Execution Market's
+  `main`. From 2026-11-09 on, every weekly `em-drift` run said `ERROR — the
+  check did not finish (ValueError)`: EM's `NETWORK_CONFIG` writes, as code
+  (an `or`), values the SDK never copies, and the check `ast.literal_eval`'d
+  the whole table. Only the values copied (`NETWORK_KEYS`, and `TOKEN_KEYS`
+  per token) are evaluated now, each as a literal; any other may be code and
+  is read past. The vendored bytes do not change: `vendor/em/` is still
+  exactly what SOURCE's commit yields.
+- What the SDK copies, written upstream as code (an entry built by a call, a
+  copied value that is a name or an `or`, a `**` spread, a key that is code),
+  is `NotLiteral`: a re-vendor refuses it, by entry and line, instead of
+  guessing, and `--check` names the file `UNREADABLE` (exit 1) and still
+  compares the others, so a network table it cannot read does not hide a
+  redeployed FeedbackDelegate. `--public-log` prints a fixed line, without
+  the where. `docs/em-drift-check.md` says what to do with it.
+
+### Tests
+
+- `tests/test_vendor_em.py`: code in values the SDK never copies, of an entry
+  and of a token, yields the same copy and a green `--check`, plain and
+  `--public-log`; each way of writing what the SDK copies as code is refused
+  by its exact where; every entry it cannot read is named, never its value;
+  an entry built by a call is `UNREADABLE` while a redeployed delegate is
+  still `UPSTREAM DRIFT`; a re-vendor refuses it and leaves `vendor/em/` as
+  it was; `--public-log` keeps red any finding said before the network
+  failed.
+
 ## [0.12.0] — unreleased
 
 Execution Market #798 makes `GET /reputation/agents/{agent_id}` answer the
