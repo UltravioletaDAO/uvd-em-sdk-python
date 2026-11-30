@@ -13,7 +13,10 @@ and generators consume (``scripts/sync_networks.py``,
     ``chain_id``, ``network_type``, per token ``address``/``name``/``decimals``,
     and ``escrow``/``operator`` reduced to whether they are set (the SDK only
     exposes ``has_escrow``/``has_operator``). Every other key (RPC URLs,
-    deployment addresses, internal notes...) stays in EM.
+    deployment addresses, internal notes...) stays in EM, and is never
+    evaluated: it may be code (an env lookup with a fallback, say). Only the
+    values copied must be literals; one written as code, or an entry built
+    by a call, is ``NotLiteral``: what it holds is known only by running EM.
   - ``enums.json`` — the members of the enums ``sync_enums.TARGETS`` renders,
     from ``mcp_server/models.py``.
   - ``retry.json`` — the retry decision table (``RETRY_TABLES``: status ->
@@ -47,9 +50,14 @@ either is no:
      compares the bytes ``vendor/em/`` would get, not the commit or the
      upstream module's sha256. A ref that does not contain SOURCE's commit
      (a clone that was not fetched) is no answer: it says so and exits 1,
-     instead of proposing to vendor an older commit.
+     instead of proposing to vendor an older commit. Each file is derived on
+     its own: one the ref writes as code where the SDK copies a literal
+     (``NotLiteral``) is ``UNREADABLE`` and exits 1, and the others are still
+     compared, as are the networks it can read. A re-vendor derives every
+     file, so it waits until none is UNREADABLE.
 
-It prints file names and commits, never EM data: EM is private, and the
+It prints file names and commits (and, on a clone, where a module stops
+being literal: the entry and its line), never EM data: EM is private, and the
 output of a scheduled run ends up in a log. ``--public-log`` is for a log
 anyone can read (``.github/workflows/em-drift.yml``, the weekly run: this
 repository is public, so is its Actions log) and prints less: the vendored
@@ -171,9 +179,85 @@ SYNC_COMMANDS = (
 )
 
 
-def parse_network_config(source: str) -> dict[str, Any]:
+class NotLiteral(SystemExit):
+    """What the SDK copies, written upstream as code (a call, a name, an
+    ``or``, a ``**`` spread...) instead of a literal. Reading it would mean
+    running EM's code, which this script never does: vendoring refuses it,
+    and ``--check`` names the file it cannot derive (UNREADABLE) and still
+    compares the others. The message says where (entry and line), never the
+    value.
+
+    From ``parse_network_config``, with entries it could read: ``readable``
+    holds them and ``entries`` names the others, so ``--check`` still compares
+    the networks it can read."""
+
+    readable: dict[str, dict[str, Any]] | None = None
+    entries: tuple[Any, ...] = ()
+
+
+def _not_literal(where: str, node: ast.AST, what: str) -> NotLiteral:
+    return NotLiteral(
+        f"{where} in {UPSTREAM['networks.json']} (line {node.lineno}) {what}"
+    )
+
+
+def _literal(node: ast.expr, where: str) -> Any:
+    """``node``'s value if it is a literal; NotLiteral naming ``where`` if not."""
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError):
+        raise _not_literal(
+            where, node, f"is a {type(node).__name__}, not a literal"
+        ) from None
+
+
+def _dict_entries(node: ast.expr, where: str) -> list[tuple[Any, ast.expr]]:
+    """A dict literal's ``(key, value node)`` pairs, keys evaluated, values
+    not. NotLiteral if ``node`` is not a dict literal, spreads another mapping
+    (``**``: which keys it brings is known only by running it) or has a key
+    written as code (it could be one the SDK copies)."""
+    if not isinstance(node, ast.Dict):
+        raise _not_literal(
+            where, node, f"is a {type(node).__name__}, not a dict literal"
+        )
+    entries = []
+    for key, value in zip(node.keys, node.values):
+        if key is None:
+            raise _not_literal(where, value, "spreads another mapping (**)")
+        entries.append((_literal(key, f"a key of {where}"), value))
+    return entries
+
+
+def _network(node: ast.expr, where: str) -> dict[str, Any]:
+    """One NETWORK_CONFIG entry reduced to NETWORK_KEYS, and each token to
+    TOKEN_KEYS: those values alone are evaluated."""
+    net: dict[str, Any] = {}
+    for key, value in _dict_entries(node, where):
+        if key == "tokens":
+            tokens = f"{where}['tokens']"
+            net[key] = {
+                symbol: {
+                    k: _literal(v, f"{tokens}[{symbol!r}][{k!r}]")
+                    for k, v in _dict_entries(token, f"{tokens}[{symbol!r}]")
+                    if k in TOKEN_KEYS
+                }
+                for symbol, token in _dict_entries(value, tokens)
+            }
+        elif key in NETWORK_KEYS:
+            net[key] = _literal(value, f"{where}[{key!r}]")
+    return net
+
+
+def parse_network_config(source: str) -> dict[str, dict[str, Any]]:
     """``NETWORK_CONFIG`` out of the backend module's text, without importing
-    it (importing pulls the x402 package, which reads env vars at import)."""
+    it (importing pulls the x402 package, which reads env vars at import),
+    reduced to what the SDK copies: NETWORK_KEYS per entry and TOKEN_KEYS per
+    token, the only values evaluated, each as a literal. Any other value may
+    be code: it is never evaluated, so it is never refused either.
+
+    NotLiteral, naming every entry it cannot read, when NETWORK_CONFIG, an
+    entry, its ``tokens`` or a token is not a dict literal, spreads another
+    mapping, or has a key, or a value the SDK copies, written as code."""
     tree = ast.parse(source)
     for node in tree.body:
         target = None
@@ -182,7 +266,18 @@ def parse_network_config(source: str) -> dict[str, Any]:
         elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             target = node.targets[0].id
         if target == "NETWORK_CONFIG" and node.value is not None:
-            return ast.literal_eval(node.value)
+            config: dict[str, dict[str, Any]] = {}
+            unreadable: dict[Any, str] = {}
+            for name, entry in _dict_entries(node.value, "NETWORK_CONFIG"):
+                try:
+                    config[name] = _network(entry, f"NETWORK_CONFIG[{name!r}]")
+                except NotLiteral as exc:
+                    unreadable[name] = str(exc)
+            if unreadable:
+                refused = NotLiteral("; ".join(unreadable.values()))
+                refused.readable, refused.entries = config, tuple(unreadable)
+                raise refused
+            return config
     raise SystemExit(f"NETWORK_CONFIG not found in {UPSTREAM['networks.json']}")
 
 
@@ -384,24 +479,27 @@ def resolve_commit(em_repo: Path, ref: str) -> str:
     return _git(em_repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
 
 
+def derive(name: str, upstream: bytes) -> bytes:
+    """``vendor/em/<name>`` out of the bytes of its UPSTREAM file."""
+    text = upstream.decode("utf-8")
+    if name == "networks.json":
+        data: Any = project_networks(parse_network_config(text))
+    elif name == "enums.json":
+        data = project_enums(parse_enums(text))
+    elif name == "retry.json":
+        data = parse_retry_tables(text)
+    else:
+        data = parse_feedback_delegates(text)
+    return render_json(data)
+
+
 def build(em_repo: Path, commit: str) -> dict[str, bytes]:
     """Every file of ``vendor/em/`` (name -> bytes) for ``commit``."""
     upstream = {
         name: _git(em_repo, "show", f"{commit}:{path}")
         for name, path in UPSTREAM.items()
     }
-    networks = parse_network_config(upstream["networks.json"].decode("utf-8"))
-    enums = parse_enums(upstream["enums.json"].decode("utf-8"))
-    files = {
-        "networks.json": render_json(project_networks(networks)),
-        "enums.json": render_json(project_enums(enums)),
-        "retry.json": render_json(
-            parse_retry_tables(upstream["retry.json"].decode("utf-8"))
-        ),
-        "feedback-delegate.json": render_json(
-            parse_feedback_delegates(upstream["feedback-delegate.json"].decode("utf-8"))
-        ),
-    }
+    files = {name: derive(name, data) for name, data in upstream.items()}
     files["SOURCE"] = render_source(
         commit, committed_at(em_repo, commit), upstream, files
     )
@@ -421,23 +519,52 @@ def check(em_repo: Path, vendor_dir: Path = VENDOR_DIR) -> list[str]:
 
 def check_upstream(
     em_repo: Path, ref: str, vendor_dir: Path = VENDOR_DIR
-) -> tuple[str, list[str]]:
-    """``(sha of ref, vendored files a re-vendor at ref would change)``.
+) -> tuple[str, list[str], dict[str, str]]:
+    """``(sha of ref, vendored files a re-vendor at ref would change, files
+    that cannot be derived at ref -> where)``.
 
     Compared on the bytes of the data files, not on the commit or the
     upstream module's sha256: a commit that touches only what is never
     copied (an RPC URL, a comment, another module) yields the same bytes and
     is not drift. SOURCE is left out — its commit line differs for every
     newer ref by construction.
+
+    Each file is derived on its own: one whose upstream writes as code what
+    the SDK copies (NotLiteral) cannot be derived, and the others are still
+    compared — a network table built by a call must not hide a redeployed
+    FeedbackDelegate. Nor a change to a network the SDK has: the entries it
+    can read are compared too (``_read_part_changed``).
     """
     commit = resolve_commit(em_repo, ref)
-    expected = build(em_repo, commit)
-    return commit, [
-        name
-        for name in UPSTREAM
-        if not (vendor_dir / name).is_file()
-        or (vendor_dir / name).read_bytes() != expected[name]
-    ]
+    changed: list[str] = []
+    unreadable: dict[str, str] = {}
+    for name, path in UPSTREAM.items():
+        vendored = vendor_dir / name
+        try:
+            expected = derive(name, _git(em_repo, "show", f"{commit}:{path}"))
+        except NotLiteral as exc:
+            unreadable[name] = str(exc)
+            if _read_part_changed(exc, vendored):
+                changed.append(name)
+            continue
+        if not vendored.is_file() or vendored.read_bytes() != expected:
+            changed.append(name)
+    return commit, changed, unreadable
+
+
+def _read_part_changed(exc: NotLiteral, vendored: Path) -> bool:
+    """Whether the NETWORK_CONFIG entries ``exc`` could read differ from what
+    ``vendored`` holds, the ones it could not read left out of both sides.
+    False when it read none (NETWORK_CONFIG itself is code)."""
+    if exc.readable is None:
+        return False
+    if not vendored.is_file():
+        return True
+    held = json.loads(vendored.read_bytes())
+    read = project_networks(exc.readable)
+    return render_json(
+        {k: v for k, v in held.items() if k not in exc.entries}
+    ) != render_json({k: v for k, v in read.items() if k not in exc.entries})
 
 
 def contains(em_repo: Path, ancestor: str, commit: str) -> bool:
@@ -512,8 +639,15 @@ def run_check(
             f"({pinned['commit'][:12]}): fetch the EM clone and run again"
         )
         return 1
-    _, ahead = check_upstream(em_repo, head, vendor_dir)
-    if ahead:
+    _, ahead, unreadable = check_upstream(em_repo, head, vendor_dir)
+    if ahead and unreadable:
+        say(f"UPSTREAM DRIFT — {seen}: a re-vendor would change {ahead}")
+        say(
+            "Fix: a re-vendor waits on the UNREADABLE line below: it derives "
+            "every file of vendor/em/, and refuses them all while one cannot be"
+        )
+        status = 1
+    elif ahead:
         say(f"UPSTREAM DRIFT — {seen}: a re-vendor would change {ahead}")
         commit = "<the sha --check names on a clone>" if public else head
         say(
@@ -521,7 +655,23 @@ def run_check(
             f"then {SYNC_COMMANDS} (the parity tests name what the SDK must follow)"
         )
         status = 1
-    else:
+    if unreadable:
+        where = (
+            "; --check on a clone names where"
+            if public
+            else ": " + "; ".join(unreadable.values())
+        )
+        say(
+            f"UNREADABLE — {seen}: {list(unreadable)} cannot be derived without "
+            f"running Execution Market's code{where}"
+        )
+        say(
+            "Fix: Execution Market writes what the SDK copies as literals, or "
+            "publishes the table resolved: vendor_em.py reads EM's code, it never "
+            "runs it"
+        )
+        status = 1
+    if not ahead and not unreadable:
         say(f"OK — {seen}: same vendored bytes, nothing to re-vendor")
     return status
 
@@ -552,7 +702,9 @@ def public_check(em_repo: Path, ref: str, vendor_dir: Path = VENDOR_DIR) -> int:
     found: list[str] = []
 
     def say(line: str) -> None:
-        if line.startswith(("DRIFT — ", "UPSTREAM DRIFT — ", "STALE — ")):
+        if line.startswith(
+            ("DRIFT — ", "UPSTREAM DRIFT — ", "UNREADABLE — ", "STALE — ")
+        ):
             found.append(line)
         print(line, file=out, flush=True)
 
