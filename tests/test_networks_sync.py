@@ -1,7 +1,8 @@
 """Equality test: networks.py snapshot vs backend NETWORK_CONFIG (SDK-37).
 
 The backend dict lives in Execution Market (private), in
-``mcp_server/integrations/x402/network_registry.py``; this repository compares
+``mcp_server/integrations/x402/network_registry.py`` (resolved by EM in
+``network_registry.sdk.json``, EM#803); this repository compares
 against the fields the SDK reads, vendored at a pinned commit in
 ``vendor/em/networks.json`` (``vendor/em/SOURCE``; ``tests/test_vendor_em.py``
 checks the hashes). No skip: it runs in a standalone checkout, CI included, and

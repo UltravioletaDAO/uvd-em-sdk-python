@@ -7,7 +7,9 @@ making API calls.
 **Synced snapshot (SDK-37)**: the ``NETWORKS`` dict below is GENERATED from
 the backend single source of truth
 (``mcp_server/integrations/x402/network_registry.py::NETWORK_CONFIG``,
-re-exported by ``sdk_client.py``), pinned in ``vendor/em/networks.json``, by
+re-exported by ``sdk_client.py``, read from its resolved view
+``network_registry.sdk.json`` since 0.13.0), pinned in
+``vendor/em/networks.json``, by
 ``scripts/sync_networks.py``; ``tests/test_networks_sync.py`` fails when it
 drifts. To resync::
 
@@ -42,7 +44,7 @@ class NetworkInfo:
 
     name: str
     chain_id: int | None
-    network_type: str  # "evm" or "svm"
+    network_type: str  # "evm", "svm" or "near"
     tokens: tuple[TokenInfo, ...]
     has_escrow: bool = False
     has_operator: bool = False
@@ -205,6 +207,18 @@ NETWORKS: dict[str, NetworkInfo] = {
             ),
         ),
     ),
+    "near": NetworkInfo(
+        name="near",
+        chain_id=None,
+        network_type="near",
+        tokens=(
+            TokenInfo(
+                "USDC",
+                "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+                "USD Coin",
+            ),
+        ),
+    ),
     "hyperevm": NetworkInfo(
         name="hyperevm",
         chain_id=999,
@@ -235,9 +249,33 @@ NETWORKS: dict[str, NetworkInfo] = {
         network_type="evm",
         tokens=(
             TokenInfo("USDC", "0x3600000000000000000000000000000000000000", "USDC"),
+            TokenInfo("EURC", "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1", "EURC"),
         ),
         has_escrow=True,
         has_operator=True,
+    ),
+    "robinhood": NetworkInfo(
+        name="robinhood",
+        chain_id=4663,
+        network_type="evm",
+        tokens=(
+            TokenInfo(
+                "USDG", "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar"
+            ),
+        ),
+        has_escrow=True,
+        has_operator=True,
+    ),
+    "robinhood-testnet": NetworkInfo(
+        name="robinhood-testnet",
+        chain_id=46630,
+        network_type="evm",
+        tokens=(
+            TokenInfo(
+                "USDG", "0x7E955252E15c84f5768B83c41a71F9eba181802F", "Global Dollar"
+            ),
+        ),
+        is_testnet=True,
     ),
     "base-sepolia": NetworkInfo(
         name="base-sepolia",
@@ -280,7 +318,8 @@ NETWORKS: dict[str, NetworkInfo] = {
 }
 # --- END GENERATED: NETWORKS ---
 
-# Enabled by default (matches EM_ENABLED_NETWORKS default)
+# Enabled by default: a hand copy of EM_ENABLED_NETWORKS's code default. Not
+# vendored (vendor/em/ does not carry it), so it can lag EM's.
 DEFAULT_ENABLED = frozenset(
     {
         "base",

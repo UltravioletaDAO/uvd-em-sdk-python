@@ -2,21 +2,26 @@
 
 Execution Market is a PRIVATE repository and this one is PUBLIC, so its files
 are NOT copied. This script reads them from a commit of an EM clone
-(``git show``, never the working tree), parses them with ``ast`` (never
+(``git show``, never the working tree), parses them (JSON, or ``ast``: never
 imported) and writes into ``vendor/em/`` only what this repository's tests
 and generators consume (``scripts/sync_networks.py``,
 ``scripts/sync_enums.py``, ``scripts/sync_feedback_delegates.py`` and
 ``tests/test_retry.py``):
 
-  - ``networks.json`` — from ``NETWORK_CONFIG``
-    (``mcp_server/integrations/x402/network_registry.py``), per network:
-    ``chain_id``, ``network_type``, per token ``address``/``name``/``decimals``,
-    and ``escrow``/``operator`` reduced to whether they are set (the SDK only
-    exposes ``has_escrow``/``has_operator``). Every other key (RPC URLs,
-    deployment addresses, internal notes...) stays in EM, and is never
-    evaluated: it may be code (an env lookup with a fallback, say). Only the
-    values copied must be literals; one written as code, or an entry built
-    by a call, is ``NotLiteral``: what it holds is known only by running EM.
+  - ``networks.json`` — from ``NETWORK_CONFIG``, as EM publishes it resolved
+    (``NETWORK_VIEW``, since EM#803: its generator imports the registry under
+    production's deployment configuration and EM's CI fails if the file is
+    stale), per network: ``chain_id``, ``network_type``, per token
+    ``address``/``name``/``decimals``, and ``escrow``/``operator`` reduced to
+    whether they are set (the SDK only exposes ``has_escrow``/``has_operator``).
+    Every other key (RPC URLs, deployment addresses, internal notes...) stays
+    in EM. A view whose ``copied_keys`` leaves out one of those is refused: an
+    entry without that key would read as one the registry gives none.
+    At a commit without the view (older than EM#803) it says so (a ``NOTE``)
+    and reads the registry module itself (``NETWORK_MODULE``) with ``ast``, as
+    before: there only the values copied are evaluated, and must be literals;
+    one written as code, or an entry built by a call, is ``NotLiteral``: what
+    it holds is known only by running EM.
   - ``enums.json`` — the members of the enums ``sync_enums.TARGETS`` renders,
     from ``mcp_server/models.py``.
   - ``retry.json`` — the retry decision table (``RETRY_TABLES``: status ->
@@ -34,8 +39,9 @@ and generators consume (``scripts/sync_networks.py``,
     the SDK lets an EIP-7702 authorization point at
     (``uvd_em_sdk.feedback_delegate``), and a new delegate version is a
     decision, not a re-vendor.
-  - ``SOURCE`` — the commit and its date (``committed``, UTC), the sha256 of
-    each upstream file at that commit and of each vendored file.
+  - ``SOURCE`` — the commit and its date (``committed``, UTC), the EM file
+    each vendored file was read from and its sha256 at that commit, and the
+    sha256 of each vendored file.
     ``tests/test_vendor_em.py`` checks the vendored hashes on every run, CI
     included; only ``--check``, which needs the EM clone, can confirm the
     commit, its date and the upstream hashes.
@@ -52,9 +58,13 @@ either is no:
      (a clone that was not fetched) is no answer: it says so and exits 1,
      instead of proposing to vendor an older commit. Each file is derived on
      its own: one the ref writes as code where the SDK copies a literal
-     (``NotLiteral``) is ``UNREADABLE`` and exits 1, and the others are still
-     compared, as are the networks it can read. A re-vendor derives every
-     file, so it waits until none is UNREADABLE.
+     (``NotLiteral``, which only a ref without ``NETWORK_VIEW`` can give) is
+     ``UNREADABLE`` and exits 1, and the others are still compared, as are
+     the networks it can read. A re-vendor derives every file, so it waits
+     until none is UNREADABLE.
+
+A commit of the two without ``NETWORK_VIEW`` gets a ``NOTE`` line, on a clone:
+its networks are read from ``NETWORK_MODULE``.
 
 It prints file names and commits (and, on a clone, where a module stops
 being literal: the entry and its line), never EM data: EM is private, and the
@@ -64,7 +74,10 @@ repository is public, so is its Actions log) and prints less: the vendored
 file names and SOURCE's commit, both already published here, and nothing it
 learnt from the clone — not the newer ref's commit or date, not an error
 message or a traceback (a ``SyntaxError`` quotes the line of EM it failed
-on): a failure is named by its exception class alone. One whose cause is
+on): a failure is named by its exception class alone. Nor the ``NOTE``:
+SOURCE already names the file its commit was read from, and a newer ref
+without the view matters when it leaves an entry UNREADABLE, whose ``Fix:``
+line names the view. One whose cause is
 the network (``TRANSPORT_CAUSES``) is ``NETWORK`` and exits 75, EX_TEMPFAIL:
 the check did not finish, which is not drift, and the workflow warns instead
 of turning red; a drift found before it still exits 1.
@@ -109,9 +122,15 @@ REPO = "UltravioletaDAO/execution-market"
 #: The ref ``--check`` compares the pin against: EM's main, once fetched.
 DEFAULT_UPSTREAM = "origin/main"
 
-#: Vendored file -> the EM module it is derived from (POSIX, as git names it).
+#: EM's network registry, resolved by EM (EM#803) to what the SDK copies.
+NETWORK_VIEW = "mcp_server/integrations/x402/network_registry.sdk.json"
+#: The registry module itself: networks.json at a commit without NETWORK_VIEW.
+NETWORK_MODULE = "mcp_server/integrations/x402/network_registry.py"
+
+#: Vendored file -> the EM file it is derived from (POSIX, as git names it).
+#: networks.json falls back to NETWORK_MODULE (``upstream_path``).
 UPSTREAM: dict[str, str] = {
-    "networks.json": "mcp_server/integrations/x402/network_registry.py",
+    "networks.json": NETWORK_VIEW,
     "enums.json": "mcp_server/models.py",
     "retry.json": "cli/tests/test_retry.py",
     "feedback-delegate.json": "contracts/deployments/feedback-delegate.json",
@@ -196,9 +215,7 @@ class NotLiteral(SystemExit):
 
 
 def _not_literal(where: str, node: ast.AST, what: str) -> NotLiteral:
-    return NotLiteral(
-        f"{where} in {UPSTREAM['networks.json']} (line {node.lineno}) {what}"
-    )
+    return NotLiteral(f"{where} in {NETWORK_MODULE} (line {node.lineno}) {what}")
 
 
 def _literal(node: ast.expr, where: str) -> Any:
@@ -278,7 +295,39 @@ def parse_network_config(source: str) -> dict[str, dict[str, Any]]:
                 refused.readable, refused.entries = config, tuple(unreadable)
                 raise refused
             return config
-    raise SystemExit(f"NETWORK_CONFIG not found in {UPSTREAM['networks.json']}")
+    raise SystemExit(f"NETWORK_CONFIG not found in {NETWORK_MODULE}")
+
+
+def parse_network_view(source: str) -> dict[str, dict[str, Any]]:
+    """The ``networks`` of EM's resolved registry (NETWORK_VIEW), entry by
+    entry as EM wrote them; ``project_networks`` reduces them as it reduces
+    the module's.
+
+    Refused when ``copied_keys`` does not list every key the SDK copies (an
+    entry without one of them would read as an entry the registry gives
+    none, when the view never copied it), when ``networks`` is not a
+    non-empty mapping, or when an entry, its ``tokens`` or a token is not
+    a mapping."""
+    view = json.loads(source)
+    copied = view.get("copied_keys") if isinstance(view, dict) else None
+    for kind, keys in (("network", NETWORK_KEYS), ("token", TOKEN_KEYS)):
+        listed = copied.get(kind) if isinstance(copied, dict) else None
+        if not (isinstance(listed, list) and set(keys) <= set(map(str, listed))):
+            raise SystemExit(
+                f"{NETWORK_VIEW} does not copy every {kind} key the SDK copies "
+                f"({', '.join(keys)}): copied_keys.{kind}"
+            )
+    networks = view.get("networks")
+    if not isinstance(networks, dict) or not networks:
+        raise SystemExit(f"no networks in {NETWORK_VIEW}")
+    for name, entry in networks.items():
+        tokens = entry.get("tokens", {}) if isinstance(entry, dict) else None
+        if not (
+            isinstance(tokens, dict)
+            and all(isinstance(token, dict) for token in tokens.values())
+        ):
+            raise SystemExit(f"networks.{name} in {NETWORK_VIEW} is not a network")
+    return networks
 
 
 def parse_enums(source: str) -> dict[str, dict[str, str]]:
@@ -429,18 +478,20 @@ def sha256(data: bytes) -> str:
 def render_source(
     commit: str,
     committed: str,
-    upstream: dict[str, bytes],
+    upstream: dict[str, tuple[str, bytes]],
     vendored: dict[str, bytes],
 ) -> bytes:
+    """``upstream``: vendored file -> (the EM file read, its bytes)."""
     lines = [
         *SOURCE_HEADER,
         f"repo: {REPO}",
         f"commit: {commit}",
         f"committed: {committed}",
     ]
-    for name, path in UPSTREAM.items():
+    for name in UPSTREAM:
+        path, data = upstream[name]
         lines.append(f"{name}: sha256={sha256(vendored[name])}")
-        lines.append(f"{name} from: {path} sha256={sha256(upstream[name])}")
+        lines.append(f"{name} from: {path} sha256={sha256(data)}")
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
@@ -479,11 +530,49 @@ def resolve_commit(em_repo: Path, ref: str) -> str:
     return _git(em_repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
 
 
-def derive(name: str, upstream: bytes) -> bytes:
-    """``vendor/em/<name>`` out of the bytes of its UPSTREAM file."""
+def upstream_path(em_repo: Path, commit: str, name: str) -> str:
+    """The EM file ``vendor/em/<name>`` is derived from at ``commit``: its
+    UPSTREAM file, but for networks.json at a commit without NETWORK_VIEW
+    (older than EM#803), NETWORK_MODULE. Asked of the tree (``ls-tree``):
+    in a partial clone that reads no blob, so it never reaches the network."""
+    path = UPSTREAM[name]
+    if name != "networks.json":
+        return path
+    listed = _git(em_repo, "ls-tree", "--full-tree", "--name-only", commit, "--", path)
+    return path if path in listed.decode("utf-8").splitlines() else NETWORK_MODULE
+
+
+def _without_view(em_repo: Path, commit: str) -> bool:
+    """Whether networks.json is read from NETWORK_MODULE at ``commit``."""
+    return upstream_path(em_repo, commit, "networks.json") == NETWORK_MODULE
+
+
+def fallback_note(where: str) -> str:
+    """The NOTE for a commit networks.json is read at without NETWORK_VIEW.
+    It names no vendored file: the lines that do are the verdicts."""
+    return (
+        f"NOTE — {where} has no {NETWORK_VIEW} (Execution Market publishes it "
+        f"since #803): its networks are read from {NETWORK_MODULE}, with ast, "
+        "as before"
+    )
+
+
+def read_upstream(em_repo: Path, commit: str, name: str) -> tuple[str, bytes]:
+    """``(the EM file vendor/em/<name> is derived from at commit, its bytes)``."""
+    path = upstream_path(em_repo, commit, name)
+    return path, _git(em_repo, "show", f"{commit}:{path}")
+
+
+def derive(name: str, upstream: bytes, path: str) -> bytes:
+    """``vendor/em/<name>`` out of ``upstream``, the bytes of the EM file
+    ``path`` (``upstream_path``)."""
     text = upstream.decode("utf-8")
     if name == "networks.json":
-        data: Any = project_networks(parse_network_config(text))
+        if path == NETWORK_MODULE:
+            config = parse_network_config(text)
+        else:
+            config = parse_network_view(text)
+        data: Any = project_networks(config)
     elif name == "enums.json":
         data = project_enums(parse_enums(text))
     elif name == "retry.json":
@@ -495,11 +584,8 @@ def derive(name: str, upstream: bytes) -> bytes:
 
 def build(em_repo: Path, commit: str) -> dict[str, bytes]:
     """Every file of ``vendor/em/`` (name -> bytes) for ``commit``."""
-    upstream = {
-        name: _git(em_repo, "show", f"{commit}:{path}")
-        for name, path in UPSTREAM.items()
-    }
-    files = {name: derive(name, data) for name, data in upstream.items()}
+    upstream = {name: read_upstream(em_repo, commit, name) for name in UPSTREAM}
+    files = {name: derive(name, data, path) for name, (path, data) in upstream.items()}
     files["SOURCE"] = render_source(
         commit, committed_at(em_repo, commit), upstream, files
     )
@@ -538,10 +624,11 @@ def check_upstream(
     commit = resolve_commit(em_repo, ref)
     changed: list[str] = []
     unreadable: dict[str, str] = {}
-    for name, path in UPSTREAM.items():
+    for name in UPSTREAM:
         vendored = vendor_dir / name
         try:
-            expected = derive(name, _git(em_repo, "show", f"{commit}:{path}"))
+            path, data = read_upstream(em_repo, commit, name)
+            expected = derive(name, data, path)
         except NotLiteral as exc:
             unreadable[name] = str(exc)
             if _read_part_changed(exc, vendored):
@@ -610,7 +697,8 @@ def run_check(
 ) -> int:
     """``--check``: both questions, a line each (and a ``Fix:`` line under a
     no) through ``say``; 0 is two yeses. ``public`` leaves out what only the
-    clone knows (``ref``'s commit and date) and the clone's path."""
+    clone knows (``ref``'s commit and date), the clone's path and the
+    ``NOTE`` lines (a commit read without NETWORK_VIEW)."""
     pinned = parse_source((vendor_dir / "SOURCE").read_text(encoding="utf-8"))
     clone = "<EM clone>" if public else em_repo
     status = 0
@@ -628,6 +716,8 @@ def run_check(
             f"OK — vendor/em/ is exactly what SOURCE's commit "
             f"({pinned['commit'][:12]}) yields"
         )
+    if not public and _without_view(em_repo, pinned["commit"]):
+        say(fallback_note(f"SOURCE's commit ({pinned['commit'][:12]})"))
 
     head = resolve_commit(em_repo, ref)
     seen = ref
@@ -639,6 +729,8 @@ def run_check(
             f"({pinned['commit'][:12]}): fetch the EM clone and run again"
         )
         return 1
+    if not public and _without_view(em_repo, head):
+        say(fallback_note(seen))
     _, ahead, unreadable = check_upstream(em_repo, head, vendor_dir)
     if ahead and unreadable:
         say(f"UPSTREAM DRIFT — {seen}: a re-vendor would change {ahead}")
@@ -666,9 +758,9 @@ def run_check(
             f"running Execution Market's code{where}"
         )
         say(
-            "Fix: Execution Market writes what the SDK copies as literals, or "
-            "publishes the table resolved: vendor_em.py reads EM's code, it never "
-            "runs it"
+            f"Fix: Execution Market publishes the table resolved in {NETWORK_VIEW}"
+            " at that ref, as it does since #803, or writes what the SDK copies as"
+            " literals: vendor_em.py reads EM's code, it never runs it"
         )
         status = 1
     if not ahead and not unreadable:
@@ -766,8 +858,11 @@ def main() -> int:
         return run_check(args.em_repo, ref, print)
 
     commit = resolve_commit(args.em_repo, args.commit or "origin/main")
+    if _without_view(args.em_repo, commit):
+        print(fallback_note(commit[:12]), flush=True)
+    files = build(args.em_repo, commit)
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
-    for name, data in build(args.em_repo, commit).items():
+    for name, data in files.items():
         (VENDOR_DIR / name).write_bytes(data)
     print(f"Vendored {REPO}@{commit[:12]} into vendor/em/. Now run: {SYNC_COMMANDS}")
     return 0
