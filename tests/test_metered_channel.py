@@ -525,7 +525,10 @@ async def test_billing_ticks_while_the_block_runs_and_stops_at_the_end():
     channel.bind_channel(CHANNEL)
 
     async with channel.billing():
-        await asyncio.sleep(0.06)
+        for _ in range(500):  # until two ticks, bounded: not a fixed 60 ms window
+            if channel.sequence >= 2:
+                break
+            await asyncio.sleep(0.01)
     ticks_at_landing = channel.sequence
 
     assert ticks_at_landing >= 2, "the meter never ticked while the executor was flying"

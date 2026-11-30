@@ -82,6 +82,10 @@ CI fails when the file is stale. `scripts/vendor_em.py` reads it, and
 - `tests/test_networks.py`: 21 networks, `robinhood-testnet` among the
   testnets, 13 with the escrow singleton and 11 with the full lifecycle
   (`robinhood` among them), arc's EURC.
+- `tests/test_metered_channel.py::test_billing_ticks_while_the_block_runs_and_stops_at_the_end`
+  waits, with a bound, for the meter's two ticks instead of a fixed 60 ms
+  window, which on a loaded runner left a single tick (2 of 6 CI jobs red on
+  #11).
 
 ## [0.12.0] — 2026-11-30
 
