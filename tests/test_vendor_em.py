@@ -580,6 +580,12 @@ _SPREAD = "spreads another mapping (**)"
             "is a IfExp, not a literal",
         ),
         (_one_entry('{"network_type": TYPE}'), f"{_X}['network_type']", _NAME),
+        # literal_eval says TypeError, not ValueError: an unhashable key.
+        (
+            _one_entry('{"chain_id": {[1]: 2}}'),
+            f"{_X}['chain_id']",
+            "is a Dict, not a literal",
+        ),
         (_one_entry('{"escrow": _configured("E")}'), f"{_X}['escrow']", _CALL),
         (
             _one_entry('{"operator": OPERATOR or None}'),
