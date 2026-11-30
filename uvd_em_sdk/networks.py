@@ -7,7 +7,9 @@ making API calls.
 **Synced snapshot (SDK-37)**: the ``NETWORKS`` dict below is GENERATED from
 the backend single source of truth
 (``mcp_server/integrations/x402/network_registry.py::NETWORK_CONFIG``,
-re-exported by ``sdk_client.py``), pinned in ``vendor/em/networks.json``, by
+re-exported by ``sdk_client.py``, read from its resolved view
+``network_registry.sdk.json`` since 0.13.0), pinned in
+``vendor/em/networks.json``, by
 ``scripts/sync_networks.py``; ``tests/test_networks_sync.py`` fails when it
 drifts. To resync::
 
@@ -316,7 +318,8 @@ NETWORKS: dict[str, NetworkInfo] = {
 }
 # --- END GENERATED: NETWORKS ---
 
-# Enabled by default (matches EM_ENABLED_NETWORKS default)
+# Enabled by default: a hand copy of EM_ENABLED_NETWORKS's code default. Not
+# vendored (vendor/em/ does not carry it), so it can lag EM's.
 DEFAULT_ENABLED = frozenset(
     {
         "base",

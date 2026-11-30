@@ -1,10 +1,12 @@
 """Regenerate the SDK network snapshot from the backend registry.
 
-Single source of truth: ``NETWORK_CONFIG``, whose literal lives in Execution
+Single source of truth: ``NETWORK_CONFIG``, which lives in Execution
 Market's ``mcp_server/integrations/x402/network_registry.py`` (F6-4 moved the
-data out of ``sdk_client.py``, which re-exports it). EM is private, so this
+data out of ``sdk_client.py``, which re-exports it); EM publishes it resolved
+in ``network_registry.sdk.json`` beside it (EM#803). EM is private, so this
 repository carries the fields the SDK reads, vendored at a pinned commit in
-``vendor/em/networks.json`` by ``scripts/vendor_em.py`` (``vendor/em/SOURCE``).
+``vendor/em/networks.json`` by ``scripts/vendor_em.py`` (``vendor/em/SOURCE``
+names the file read).
 This script rewrites the region of ``uvd_em_sdk/networks.py`` from that copy,
 so the snapshot can never drift silently again (SDK-37).
 ``tests/test_networks_sync.py`` enforces equality on every pytest run, CI

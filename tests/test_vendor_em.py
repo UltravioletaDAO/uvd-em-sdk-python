@@ -1294,6 +1294,44 @@ def test_a_resolved_registry_the_sdk_cannot_read_is_refused(source, match):
         vendor.parse_network_view(source)
 
 
+def test_a_view_without_a_copied_key_is_refused_by_the_check_and_the_vendoring(
+    em_view, sdk_tree, tmp_path
+):
+    """The guard, end to end: a view that no longer copies ``operator`` would
+    vendor every network as without one (``get_escrow_networks()`` empty), and
+    a weekly run would call that drift. It is refused instead: --check fails,
+    in a public log by the class alone, and a re-vendor leaves vendor/em/ as
+    it was."""
+    repo, pinned, _ = em_view
+    view = json.loads(_view_bytes(FAKE_VIEW))
+    view["copied_keys"]["network"].remove("operator")
+    for entry in view["networks"].values():
+        entry.pop("operator", None)
+    (repo / VIEW).write_bytes(_view_bytes(view))
+    head = _commit(repo, tmp_path, "the view stops copying operator")
+    _fetched(repo, head)
+    vendored = sdk_tree / "vendor" / "em"
+    before = {path.name: path.read_bytes() for path in vendored.iterdir()}
+
+    plain = _check(sdk_tree, repo)
+    public = _check(sdk_tree, repo, "--public-log")
+    revendor = subprocess.run(
+        [sys.executable, str(sdk_tree / "scripts" / "vendor_em.py")]
+        + ["--em-repo", str(repo), "--commit", head],
+        capture_output=True,
+        text=True,
+        env=_no_git_env(),
+    )
+
+    assert plain.returncode == public.returncode == revendor.returncode == 1
+    for result in (plain, revendor):
+        assert "copied_keys.network" in result.stderr, result.stdout + result.stderr
+    assert _public(public, pinned)[-1].startswith(
+        "ERROR — the check did not finish (SystemExit); "
+    )
+    assert {path.name: path.read_bytes() for path in vendored.iterdir()} == before
+
+
 def test_check_is_green_from_a_pin_without_the_view_to_a_ref_with_it(em_view, sdk_tree):
     """SOURCE pinned before EM#803, origin/main after it: the pin is read from
     the module (and on a clone it says so), origin/main from the view, and the

@@ -16,8 +16,9 @@ from uvd_em_sdk.networks import (
 
 class TestNetworkRegistry:
     def test_all_11_enabled_networks(self):
-        # 10 EVM (arc since EM-2a) + Solana — mirrors the backend's
-        # EM_ENABLED_NETWORKS code default.
+        # 10 EVM (arc since EM-2a) + Solana — a hand copy of the backend's
+        # EM_ENABLED_NETWORKS code default. Not vendored (no file of
+        # vendor/em/ carries it), so nothing here catches it if EM moves it.
         enabled = get_enabled_networks()
         names = {n.name for n in enabled}
         assert "base" in names
