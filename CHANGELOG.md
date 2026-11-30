@@ -50,7 +50,7 @@ and no feedback.
   `reputation_tx` is refused; `ReceivedRating` is exported; cross-chain with
   and without `caveats` / `tier_eligible`.
 
-## [0.11.0] — unreleased
+## [0.11.0] — 2026-11-13
 
 An EIP-7702 authorization gives the contract it names the power to act as the
 signing account. `submit_relayed_rating` carries one the first time a wallet
