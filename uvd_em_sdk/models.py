@@ -425,20 +425,32 @@ class AgentReputation(BaseModel):
     """Reputation of an ERC-8004 agent, as every Execution Market surface shows it.
 
     Response of ``GET /reputation/agents/{agent_id}`` and ``GET /reputation/em``.
-    For a party EM holds, ``source`` is ``"describenet"`` (describe.net's
-    snapshot, whose age is ``retrieved_at``) or ``"internal"``; for an id EM
-    holds no row for, or a ``network`` other than Base, it is
-    ``"erc8004_registry"`` (the registry's own summary). An EM from before that
-    change answers only ``agent_id``, ``count``, ``score`` and ``network``, and
-    ``source`` is then ``None``.
+    For a party EM holds, ``/agents/{agent_id}`` answers the one reputation
+    every EM surface shows: ``source`` is ``"describenet"`` (describe.net's
+    snapshot, whose age is ``retrieved_at``) or ``"internal"``, and ``None``
+    when nobody rated the party (there is no number to name a source for).
+    For an id EM holds no row for, or a ``network`` other than Base, it is
+    ``"erc8004_registry"`` (the registry's own summary). ``/reputation/em``
+    is that registry summary too, of Execution Market as an agent:
+    ``"erc8004_registry"``, no caveats, no badge, no feedback. An EM from
+    before Execution Market #798 answers only ``agent_id``, ``count``,
+    ``score`` and ``network``, so its ``source`` is ``None`` as well:
+    ``None`` alone does not tell an older EM from an unrated party.
 
     ``count`` and ``score`` are ``None`` when they are not known: ``score`` when
     nobody rated the party, ``count`` when EM does not know how many ratings
-    are behind the score (today it knows only for a describe.net number).
-    **Neither is ever 0 as an absence**: they used to default to ``0`` here, so
-    an absent ``count`` read as "72 from 0 ratings" and an unrated party as the
-    worst score on the market. EM omits an unknown value instead of sending
-    ``null``; both read the same here.
+    are behind the score. EM sends ``count`` with a describe.net number and
+    with a registry summary, not with its own internal score. For a party EM
+    holds, **neither is ever 0 as an absence**: they used to default to ``0``
+    here, so an absent ``count`` read as "72 from 0 ratings" and an unrated
+    party as the worst score on the market. A registry summary
+    (``"erc8004_registry"``) carries the registry's numbers as they come: a
+    ``count`` of 0 there means nobody rated that id, and the ``score`` beside
+    it is not a rating; do not show it as one.
+
+    ``/agents/{agent_id}`` omits an unknown value instead of sending ``null``;
+    ``/reputation/em`` sends ``null`` (its ``retrieved_at``). Both read the
+    same here.
 
     ``caveats`` are describe.net's caveat codes (e.g. ``"single-rater"``), and
     ``tier_eligible`` says whether a tier badge may restate the score: show a

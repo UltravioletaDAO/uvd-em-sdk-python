@@ -547,35 +547,61 @@ class TestReputationStanding:
     ):
         """Nobody rated the party, and EM omits what it does not know.
 
-        0.11.0 defaulted both to 0: an absent ``count`` read as "72 from 0
-        ratings" and an unrated party as the worst score on the market.
+        This is EM#798's answer for a party it holds that nobody rated: no
+        ``count``, no ``score`` and no ``source`` either, since there is no
+        number to name a source for. 0.11.0 defaulted both numbers to 0: an
+        absent ``count`` read as "72 from 0 ratings" and an unrated party as the
+        worst score on the market.
         """
-        absent = {k: v for k, v in STANDING.items() if k not in ("count", "score")}
-        absent.update(source="internal", caveats=[], feedback=[])
-        del absent["retrieved_at"]
+        unrated = {
+            "agent_id": 2106,
+            "network": "base",
+            "caveats": [],
+            "tier_eligible": False,
+            "feedback": [],
+        }
         mock_router.get("/reputation/agents/2106").mock(
-            return_value=httpx.Response(200, json=absent)
+            return_value=httpx.Response(200, json=unrated)
         )
         rep = await client.reputation.get_agent(2106)
 
         assert rep.count is None
         assert rep.score is None
-        assert rep.source == "internal"
+        # Not "an EM from before #798": an unrated party has no source either.
+        assert rep.source is None
         assert rep.retrieved_at is None
+        assert rep.caveats == []
         assert rep.tier_eligible is False
+        assert rep.feedback == []
 
-    async def test_em_reputation_reads_the_standing_too(self, mock_router, client):
+    async def test_em_reputation_reads_the_registry_summary(self, mock_router, client):
+        """``/reputation/em`` is the registry's summary of EM as an agent, not
+        the one-source standing: no caveats, no badge, no feedback. That route
+        does not leave ``None`` out, so ``retrieved_at`` arrives as ``null``."""
         mock_router.get("/reputation/em").mock(
             return_value=httpx.Response(
-                200, json={k: v for k, v in STANDING.items() if k != "count"}
+                200,
+                json={
+                    "agent_id": 2106,
+                    "count": 12,
+                    "score": 95.0,
+                    "network": "base",
+                    "source": "erc8004_registry",
+                    "retrieved_at": None,
+                    "caveats": [],
+                    "tier_eligible": False,
+                    "feedback": [],
+                },
             )
         )
         rep = await client.reputation.em_reputation()
 
-        assert rep.count is None
-        assert rep.score == 72.5
-        assert rep.caveats == ["single-rater"]
-        assert len(rep.feedback) == 2
+        assert (rep.agent_id, rep.count, rep.score) == (2106, 12, 95.0)
+        assert rep.source == "erc8004_registry"
+        assert rep.retrieved_at is None
+        assert rep.caveats == []
+        assert rep.tier_eligible is False
+        assert rep.feedback == []
 
     async def test_the_answer_of_an_em_before_798_still_validates(
         self, mock_router, client
@@ -622,6 +648,35 @@ class TestReputationStanding:
         assert rep.tier_eligible is False
         assert rep.feedback == []
 
+    async def test_an_unrated_registry_id_reads_its_zeros_as_sent(
+        self, mock_router, client
+    ):
+        """With ``source: "erc8004_registry"`` EM passes the registry's summary
+        as it comes, so an id nobody rated on that registry can arrive as
+        ``count: 0, score: 0.0``. Read as sent: a ``count`` of 0 there means
+        nobody rated that id and the ``score`` beside it is not a rating; the
+        SDK does not promise "never 0" for this source."""
+        mock_router.get("/reputation/agents/999").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "agent_id": 999,
+                    "count": 0,
+                    "score": 0.0,
+                    "network": "polygon",
+                    "source": "erc8004_registry",
+                    "caveats": [],
+                    "tier_eligible": False,
+                    "feedback": [],
+                },
+            )
+        )
+        rep = await client.reputation.get_agent(999, network="polygon")
+
+        assert rep.source == "erc8004_registry"
+        assert (rep.count, rep.score) == (0, 0.0)
+        assert rep.tier_eligible is False
+
     def test_a_rating_without_its_transaction_is_refused(self):
         """EM lists a rating only when it can name the transaction that wrote
         it; an item without one is not a rating this model accepts."""
@@ -639,9 +694,16 @@ class TestReputationStanding:
 
 
 class TestCrossChainCaveats:
+    @pytest.mark.parametrize(
+        ("caveats", "tier_eligible"),
+        [([], True), (["few-raters"], False)],
+        ids=["badge", "few-raters-no-badge"],
+    )
     async def test_cross_chain_carries_caveats_and_tier_eligibility(
-        self, mock_router, client
+        self, mock_router, client, caveats, tier_eligible
     ):
+        """The two combinations EM#798 sends: ``few-raters`` blocks the badge,
+        so it never comes with ``tier_eligible: true``."""
         mock_router.get(f"/reputation/wallet/{WALLET}/cross-chain").mock(
             return_value=httpx.Response(
                 200,
@@ -649,15 +711,15 @@ class TestCrossChainCaveats:
                     "wallet_address": WALLET,
                     "final_score": 86.6,
                     "source": "describenet",
-                    "caveats": ["few-raters"],
-                    "tier_eligible": True,
+                    "caveats": caveats,
+                    "tier_eligible": tier_eligible,
                 },
             )
         )
         agg = await client.reputation.cross_chain(WALLET)
 
-        assert agg.caveats == ["few-raters"]
-        assert agg.tier_eligible is True
+        assert agg.caveats == caveats
+        assert agg.tier_eligible is tier_eligible
 
     async def test_cross_chain_without_them_allows_no_badge(self, mock_router, client):
         mock_router.get(f"/reputation/wallet/{WALLET}/cross-chain").mock(
