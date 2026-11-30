@@ -37,7 +37,17 @@ class ReputationResource:
     async def get_agent(
         self, agent_id: int, *, network: str = "base"
     ) -> AgentReputation:
-        """Get reputation summary for an agent by ERC-8004 token ID."""
+        """Get an agent's reputation by ERC-8004 token ID.
+
+        For a party Execution Market holds, the same number every EM surface
+        shows, with its ``source``, age (``retrieved_at``), ``caveats``,
+        ``tier_eligible`` and the ratings the party received (``feedback``).
+        ``count`` and ``score`` are ``None`` when not known; branch on them,
+        never read an absence as 0. With ``source`` ``"erc8004_registry"``
+        (another ``network``, or an id EM holds no row for) they are the
+        registry's numbers as it sends them: a ``count`` of 0 means nobody
+        rated that id, and the ``score`` beside it is not a rating.
+        """
         data = await self._client._request(
             "GET",
             f"/reputation/agents/{agent_id}",
@@ -74,7 +84,13 @@ class ReputationResource:
         return data.get("networks", []) if isinstance(data, dict) else data
 
     async def em_reputation(self) -> AgentReputation:
-        """Get Execution Market's own on-chain reputation."""
+        """Get Execution Market's own on-chain reputation.
+
+        The ERC-8004 registry's summary of EM as an agent (``source``
+        ``"erc8004_registry"``): no ``caveats``, no tier badge, no
+        ``feedback``. A ``count`` of 0 means nobody rated it, and the
+        ``score`` beside it is not a rating.
+        """
         data = await self._client._request("GET", "/reputation/em")
         return AgentReputation.model_validate(data)
 

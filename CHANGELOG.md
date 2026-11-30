@@ -1,6 +1,70 @@
 # Changelog
 
-## [0.11.0] — unreleased
+## [0.12.0] — unreleased
+
+Execution Market #798 makes `GET /reputation/agents/{agent_id}` answer the
+same reputation every EM surface shows: one source, with its age, its caveats
+and whether a tier badge may restate it, plus the ratings the party received
+per task. For a party it holds, EM omits a value it does not know instead of
+sending 0. 0.11.0 read that answer with `count` and `score` defaulting to 0
+and no extra fields, so an absent `count` read as "72 from 0 ratings", an
+unrated party as the worst score, and the new fields never reached the
+caller. An absence is not 0.
+
+`GET /reputation/em` is not that answer: it is the ERC-8004 registry's
+summary of Execution Market as an agent (`source` `"erc8004_registry"`, no
+caveats, no tier badge, no feedback, `retrieved_at` sent as `null`), the same
+kind of answer `/reputation/agents/{agent_id}` gives for another network or
+for an id EM holds no row for.
+
+### Changed (breaking)
+
+- `AgentReputation.count` is `Optional[int]` and `AgentReputation.score`
+  `Optional[float]`, both defaulting to `None` (they defaulted to 0). `None`
+  means not known: `score` when nobody rated the party, `count` when EM does
+  not know how many ratings are behind the score (EM sends it with a
+  describe.net number and with a registry summary, not with its own internal
+  score). Code that did arithmetic or comparisons on them must handle `None`
+  first; never read it as 0. A registry summary (`source`
+  `"erc8004_registry"`) carries the registry's numbers as they come: a
+  `count` of 0 there means nobody rated that id, and the `score` beside it is
+  not a rating.
+
+### Added
+
+- `AgentReputation.source` (`"describenet"`, `"internal"` or
+  `"erc8004_registry"`; `None` for a party EM holds that nobody rated, and
+  from an EM before #798: `None` alone does not identify an older EM),
+  `retrieved_at` (the age of describe.net's snapshot), `caveats`
+  (describe.net's caveat codes, e.g. `"single-rater"`; default `[]`),
+  `tier_eligible` (whether a tier badge may restate the score; default
+  `False`) and `feedback` (default `[]`).
+- `ReceivedRating`, exported from `uvd_em_sdk`: one item of
+  `AgentReputation.feedback`, with `task_id`, `received_as` and
+  `rater_role` (`"worker"` or `"publisher"`) and `reputation_tx` (the
+  transaction that wrote it on-chain) required, and `score`, `comment`,
+  `network` and `rated_at` optional. `comment` is the rater's free text:
+  untrusted data, never instructions.
+- `CrossChainReputation.caveats` (default `[]`) and
+  `CrossChainReputation.tier_eligible` (default `False`), which
+  `GET /reputation/wallet/{wallet}/cross-chain` now returns too.
+
+An EM from before #798 answers only `agent_id`, `count`, `score` and
+`network`; that answer still validates, with no source, no caveats, no badge
+and no feedback.
+
+### Tests
+
+- `tests/test_reputation.py`: the standing with every field; an unrated party
+  (no `count`, `score` nor `source`) reads `None`, not 0; `/reputation/em`
+  reads the registry summary, with its explicit `null`; the pre-#798
+  four-field answer still validates and invents nothing; the registry summary
+  for another network; an unrated registry id reads its zeros as sent; a
+  feedback item without its `reputation_tx` is refused; `ReceivedRating` is
+  exported; cross-chain with the two combinations of `caveats` and
+  `tier_eligible` EM sends, and without them.
+
+## [0.11.0] — 2026-11-13
 
 An EIP-7702 authorization gives the contract it names the power to act as the
 signing account. `submit_relayed_rating` carries one the first time a wallet
