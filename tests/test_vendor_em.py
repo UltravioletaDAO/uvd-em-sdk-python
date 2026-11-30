@@ -71,10 +71,15 @@ def test_each_vendored_file_has_the_sha256_of_source():
 
 
 def test_source_names_the_upstream_module_of_each_file():
+    """networks.json's is EM's resolved registry, or the module at a commit
+    older than it (EM#803)."""
     fields = _source()
     for name, path in vendor.UPSTREAM.items():
         upstream_path, digest = fields[f"{name} from"].split(" sha256=")
-        assert upstream_path == path
+        if name == "networks.json":
+            assert upstream_path in (path, vendor.NETWORK_MODULE)
+        else:
+            assert upstream_path == path
         assert re.fullmatch(r"[0-9a-f]{64}", digest)
 
 
@@ -610,7 +615,7 @@ def test_what_the_sdk_copies_written_as_code_is_refused(registry, where, what):
     line = 2 if registry.startswith("NETWORK_CONFIG = {\n") else 1
     with pytest.raises(vendor.NotLiteral) as refused:
         vendor.parse_network_config(registry)
-    path = vendor.UPSTREAM["networks.json"]
+    path = vendor.NETWORK_MODULE
     assert str(refused.value) == f"{where} in {path} (line {line}) {what}"
 
 
@@ -627,7 +632,7 @@ def test_a_value_on_several_lines_is_named_by_its_first():
     with pytest.raises(vendor.NotLiteral) as refused:
         vendor.parse_network_config(registry)
     assert str(refused.value) == (
-        f"NETWORK_CONFIG['x']['escrow'] in {vendor.UPSTREAM['networks.json']}"
+        f"NETWORK_CONFIG['x']['escrow'] in {vendor.NETWORK_MODULE}"
         " (line 3) is a BoolOp, not a literal"
     )
 
@@ -642,7 +647,7 @@ def test_every_entry_it_cannot_read_is_named_by_where_never_by_value():
         '    "c": {"escrow": ADDRESSES["PRIVATE_CANARY"]},\n'
         "}\n"
     )
-    path = vendor.UPSTREAM["networks.json"]
+    path = vendor.NETWORK_MODULE
 
     with pytest.raises(vendor.NotLiteral) as refused:
         vendor.parse_network_config(registry)
@@ -900,9 +905,10 @@ UNREADABLE_PUBLIC = (
     "running Execution Market's code; --check on a clone names where"
 )
 UNREADABLE_FIX = (
-    "Fix: Execution Market writes what the SDK copies as literals, or "
-    "publishes the table resolved: vendor_em.py reads EM's code, it never "
-    "runs it"
+    "Fix: Execution Market publishes the table resolved in "
+    "mcp_server/integrations/x402/network_registry.sdk.json at that ref, as it "
+    "does since #803, or writes what the SDK copies as literals: vendor_em.py "
+    "reads EM's code, it never runs it"
 )
 DRIFT_FIX_WAITS = (
     "Fix: a re-vendor waits on the UNREADABLE line below: it derives every "
@@ -941,11 +947,11 @@ def test_check_names_a_table_it_cannot_read_and_still_compares_the_rest(
 
     assert result.returncode == public.returncode == 1, result.stdout + result.stderr
     assert "a re-vendor would change ['feedback-delegate.json']" in result.stdout
-    assert (
-        f"UNREADABLE — origin/main = {head[:12]}, committed "
-        in result.stdout.splitlines()[3]
-    )
-    assert result.stdout.splitlines()[3].endswith(
+    (unreadable,) = [
+        line for line in result.stdout.splitlines() if line.startswith("UNREADABLE")
+    ]
+    assert f"UNREADABLE — origin/main = {head[:12]}, committed " in unreadable
+    assert unreadable.endswith(
         ": ['networks.json'] cannot be derived without running Execution "
         f"Market's code: NETWORK_CONFIG['solana'] in {REGISTRY.as_posix()} "
         f"(line {line}) is a Call, not a dict literal"
@@ -1131,6 +1137,315 @@ def test_upstream_is_only_meaningful_with_check(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# networks.json from EM's resolved registry (EM#803), and without it
+# ---------------------------------------------------------------------------
+
+VIEW = Path(vendor.NETWORK_VIEW)
+_EURC_NAME = EXPECTED_NETWORKS["base"]["tokens"]["EURC"]["name"]
+
+#: EM's resolved registry for FAKE_REGISTRY, as EM's generator writes it: what
+#: the SDK copies, escrow and operator as the address they resolve to (null:
+#: none), and EM's own keys beside the networks, none of which may reach
+#: vendor/em/.
+FAKE_VIEW = {
+    "about": ["PRIVATENOTE: not for the public repository"],
+    "copied_keys": {
+        "network": ["chain_id", "network_type", "tokens", "escrow", "operator"],
+        "token": ["address", "name", "decimals"],
+    },
+    "networks": {
+        "base": {
+            "chain_id": 8453,
+            "network_type": "evm",
+            "tokens": {
+                "USDC": {"address": "0xA", "name": "USD Coin", "decimals": 6},
+                # Not ASCII (FAKE_REGISTRY's EURC name): JSON escapes it.
+                "EURC": {"address": "0xB", "name": _EURC_NAME},
+            },
+            "escrow": "0xE",
+            "operator": "0x0",
+        },
+        "solana": {
+            "network_type": "svm",
+            "tokens": {"USDC": {"address": "So1", "name": "USD Coin", "decimals": 6}},
+        },
+        "base-sepolia": {
+            "chain_id": 84532,
+            "network_type": "evm",
+            "tokens": {"USDC": {"address": "0xT", "name": "USDC", "decimals": 6}},
+            "escrow": "0xE2",
+            "operator": None,
+        },
+    },
+}
+
+
+def _view_bytes(view: dict) -> bytes:
+    return (json.dumps(view, indent=2) + "\n").encode("ascii")
+
+
+@pytest.fixture
+def em_view(em_clone, tmp_path):
+    """The fake EM as Execution Market went past EM#803: its first commit has
+    no resolved registry (as SOURCE's pin before 0.13.0), the second adds it,
+    and builds ``solana`` by a call in the module, as EM builds robinhood:
+    unreadable with ast, resolved in the view. Returns (path, first, second)."""
+    repo, before = em_clone
+    registry = repo / REGISTRY
+    text, _ = _with_an_entry_built_by_a_call(registry.read_bytes().decode("utf-8"))
+    registry.write_bytes(text.encode("utf-8"))
+    (repo / VIEW).write_bytes(_view_bytes(FAKE_VIEW))
+    return repo, before, _commit(repo, tmp_path, "EM publishes the resolved registry")
+
+
+def test_build_reads_the_resolved_registry_where_the_commit_has_one(em_view):
+    """The entry the module builds by a call, refused by ast, is read from
+    the view; SOURCE names the view, and the bytes are the module's where it
+    could read them."""
+    repo, before, after = em_view
+    files = vendor.build(repo, after)
+
+    assert json.loads(files["networks.json"]) == EXPECTED_NETWORKS
+    assert files["networks.json"] == vendor.build(repo, before)["networks.json"]
+    fields = vendor.parse_source(files["SOURCE"].decode())
+    view = hashlib.sha256(_view_bytes(FAKE_VIEW)).hexdigest()
+    assert fields["networks.json from"] == f"{vendor.NETWORK_VIEW} sha256={view}"
+    assert b"PRIVATENOTE" not in b"".join(files.values())
+    with pytest.raises(vendor.NotLiteral):  # what the view spares the SDK
+        vendor.parse_network_config(
+            _git(repo, "show", f"{after}:{REGISTRY.as_posix()}")
+        )
+
+
+def test_a_commit_without_the_resolved_registry_is_read_from_the_module(em_view):
+    repo, before, after = em_view
+    assert vendor.upstream_path(repo, before, "networks.json") == vendor.NETWORK_MODULE
+    assert vendor.upstream_path(repo, after, "networks.json") == vendor.NETWORK_VIEW
+    # git show reads `<commit>:<path>` from the root wherever git runs; so
+    # must the question, or a clone named by a subdirectory reads the module.
+    inside = repo / "mcp_server"
+    assert vendor.upstream_path(inside, after, "networks.json") == vendor.NETWORK_VIEW
+    fields = vendor.parse_source(vendor.build(repo, before)["SOURCE"].decode())
+    assert fields["networks.json from"].startswith(f"{vendor.NETWORK_MODULE} sha256=")
+    for name in ("enums.json", "retry.json", "feedback-delegate.json"):
+        assert vendor.upstream_path(repo, before, name) == vendor.UPSTREAM[name]
+
+
+def test_the_resolved_registry_is_reduced_to_what_the_sdk_copies():
+    """A key EM's view copies and the SDK does not stays out; escrow and
+    operator become whether they resolve; a key the view leaves out stays
+    out."""
+    view = json.loads(_view_bytes(FAKE_VIEW))
+    view["copied_keys"]["network"].append("rpc_url")
+    view["copied_keys"]["token"].append("version")
+    view["networks"]["base"]["rpc_url"] = "https://rpc.example.invalid/KEY"
+    view["networks"]["base"]["tokens"]["USDC"]["version"] = "2"
+
+    networks = vendor.project_networks(vendor.parse_network_view(json.dumps(view)))
+
+    assert networks == EXPECTED_NETWORKS
+    assert "escrow" not in networks["solana"]
+
+
+def _view(**change) -> str:
+    """FAKE_VIEW with its top-level keys changed (None deletes one)."""
+    view = {**json.loads(_view_bytes(FAKE_VIEW)), **change}
+    return json.dumps({k: v for k, v in view.items() if v is not None})
+
+
+_NETWORK_KEYS = ["chain_id", "network_type", "tokens", "escrow", "operator"]
+_TOKEN_KEYS = ["address", "name", "decimals"]
+_COPIED_NETWORK = "copied_keys.network"
+_NOT_A_NETWORK = "networks.x in .*network_registry.sdk.json is not a network"
+
+
+#: What makes the view unreadable to the SDK: refused, not guessed at.
+@pytest.mark.parametrize(
+    "source, match",
+    [
+        # An entry without `operator` would read as "no operator" when the
+        # view never copied it: a network that runs escrow, hidden.
+        (
+            _view(copied_keys={"network": _NETWORK_KEYS[:4], "token": _TOKEN_KEYS}),
+            _COPIED_NETWORK,
+        ),
+        (
+            _view(copied_keys={"network": _NETWORK_KEYS, "token": _TOKEN_KEYS[:2]}),
+            "copied_keys.token",
+        ),
+        (_view(copied_keys=None), _COPIED_NETWORK),
+        (
+            _view(copied_keys={"network": " ".join(_NETWORK_KEYS), "token": []}),
+            _COPIED_NETWORK,
+        ),
+        (_view(networks=None), "no networks in"),
+        (_view(networks={}), "no networks in"),
+        (_view(networks={"x": ["chain_id"]}), _NOT_A_NETWORK),
+        (_view(networks={"x": {"tokens": ["USDC"]}}), _NOT_A_NETWORK),
+        (_view(networks={"x": {"tokens": {"USDC": "0xA"}}}), _NOT_A_NETWORK),
+        (json.dumps([FAKE_VIEW]), _COPIED_NETWORK),
+    ],
+)
+def test_a_resolved_registry_the_sdk_cannot_read_is_refused(source, match):
+    with pytest.raises(SystemExit, match=match):
+        vendor.parse_network_view(source)
+
+
+def test_check_is_green_from_a_pin_without_the_view_to_a_ref_with_it(em_view, sdk_tree):
+    """SOURCE pinned before EM#803, origin/main after it: the pin is read from
+    the module (and on a clone it says so), origin/main from the view, and the
+    same networks yield the same bytes."""
+    repo, before, after = em_view
+    _fetched(repo, after)
+
+    plain = _check(sdk_tree, repo)
+    public = _check(sdk_tree, repo, "--public-log")
+
+    assert plain.returncode == public.returncode == 0, plain.stdout + plain.stderr
+    lines = plain.stdout.splitlines()
+    assert lines[:2] == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({before[:12]}) yields",
+        vendor.fallback_note(f"SOURCE's commit ({before[:12]})"),
+    ]
+    assert lines[2].startswith(f"OK — origin/main = {after[:12]}, committed ")
+    assert len(lines) == 3  # origin/main has the view: no NOTE for it
+    assert not any(name in lines[1] for name in vendor.UPSTREAM)
+    assert _public(public, before) == [
+        f"OK — vendor/em/ is exactly what SOURCE's commit ({before[:12]}) yields",
+        "OK — origin/main: same vendored bytes, nothing to re-vendor",
+    ]
+
+
+PUBLIC_FIX_UPSTREAM = (
+    "Fix: python scripts/vendor_em.py --em-repo <EM clone> --commit <the sha "
+    f"--check names on a clone>, then {vendor.SYNC_COMMANDS} (the parity tests "
+    "name what the SDK must follow)"
+)
+
+
+def test_check_flags_what_the_resolved_registry_changes(em_view, sdk_tree, tmp_path):
+    """A token EM adds to a network (as arc's EURC) is a re-vendor, said
+    without the data, plain and in a public log."""
+    repo, before, _ = em_view
+    view = json.loads(_view_bytes(FAKE_VIEW))
+    view["networks"]["base-sepolia"]["tokens"]["EURC"] = {
+        "address": "0xPRIVATETOKEN",
+        "name": "EURC",
+        "decimals": 6,
+    }
+    (repo / VIEW).write_bytes(_view_bytes(view))
+    _fetched(repo, _commit(repo, tmp_path, "a token on base-sepolia"))
+
+    plain = _check(sdk_tree, repo)
+    public = _check(sdk_tree, repo, "--public-log")
+
+    assert plain.returncode == public.returncode == 1, plain.stdout + plain.stderr
+    assert "a re-vendor would change ['networks.json']" in plain.stdout
+    assert _public(public, before)[1:] == [
+        "UPSTREAM DRIFT — origin/main: a re-vendor would change ['networks.json']",
+        PUBLIC_FIX_UPSTREAM,
+    ]
+    assert "PRIVATETOKEN" not in plain.stdout + plain.stderr + public.stdout
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"near": {"chain_id": None, "network_type": "near", "tokens": {}}},
+        {"base": {**FAKE_VIEW["networks"]["base"], "operator": None}},
+    ],
+    ids=["a new network", "an operator no longer resolved"],
+)
+def test_check_flags_each_change_the_sdk_follows(em_view, sdk_tree, tmp_path, change):
+    """A network EM adds (as near), an operator it no longer resolves (the
+    escrow lifecycle the SDK says a network supports)."""
+    repo, _, _ = em_view
+    view = json.loads(_view_bytes(FAKE_VIEW))
+    view["networks"].update(change)
+    (repo / VIEW).write_bytes(_view_bytes(view))
+    _fetched(repo, _commit(repo, tmp_path, "the resolved registry changes"))
+
+    result = _check(sdk_tree, repo)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "a re-vendor would change ['networks.json']" in result.stdout
+
+
+def test_where_the_view_is_the_module_is_not_read(em_view, sdk_tree, tmp_path):
+    """EM's CI keeps the view current with its module (EM#803); the SDK reads
+    the view alone, so a module edited without regenerating it is not drift
+    here, and its code is never parsed."""
+    repo, _, _ = em_view
+    registry = repo / REGISTRY
+    registry.write_bytes(
+        registry.read_bytes().replace(b'"0xA"', b'"0xA2"') + b"PRIVATE_CANARY = (\n"
+    )
+    _fetched(repo, _commit(repo, tmp_path, "the module moves, the view does not"))
+
+    result = _check(sdk_tree, repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "same vendored bytes" in result.stdout
+
+
+def test_vendoring_a_commit_without_the_view_says_so(em_view, sdk_tree):
+    """A commit older than EM#803 is vendored as before, from the module, and
+    the run says so; one with the view, from the view, without a NOTE."""
+    repo, before, after = em_view
+    script = [sys.executable, str(sdk_tree / "scripts" / "vendor_em.py")]
+    vendored = sdk_tree / "vendor" / "em"
+
+    def vendor_at(commit: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*script, "--em-repo", str(repo), "--commit", commit],
+            capture_output=True,
+            text=True,
+            env=_no_git_env(),
+        )
+
+    old = vendor_at(before)
+    assert old.returncode == 0, old.stdout + old.stderr
+    assert old.stdout.splitlines()[0] == vendor.fallback_note(before[:12])
+    assert vendor.parse_source((vendored / "SOURCE").read_text(encoding="utf-8"))[
+        "networks.json from"
+    ].startswith(f"{vendor.NETWORK_MODULE} sha256=")
+
+    new = vendor_at(after)
+    assert new.returncode == 0, new.stdout + new.stderr
+    assert "NOTE" not in new.stdout
+    assert vendor.parse_source((vendored / "SOURCE").read_text(encoding="utf-8"))[
+        "networks.json from"
+    ].startswith(f"{vendor.NETWORK_VIEW} sha256=")
+    assert json.loads((vendored / "networks.json").read_bytes()) == EXPECTED_NETWORKS
+
+
+def test_where_networks_come_from_is_asked_of_the_tree_not_of_a_blob(em_view, tmp_path):
+    """The weekly run's clone has no blobs, and git show fetches the ones it
+    reads: whether a commit has the view must not fetch anything. Here the
+    remote is gone, so a fetch fails, and the answer still comes."""
+    repo, before, after = em_view
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    clone = tmp_path / "blobless"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--no-checkout",
+        "--filter=blob:none",
+        repo.as_uri(),
+        str(clone),
+    )
+    _git(clone, "remote", "set-url", "origin", (tmp_path / "gone").as_uri())
+
+    assert vendor.upstream_path(clone, after, "networks.json") == vendor.NETWORK_VIEW
+    assert vendor.upstream_path(clone, before, "networks.json") == (
+        vendor.NETWORK_MODULE
+    )
+    with pytest.raises(vendor.GitFailed):  # the blob itself is not here
+        vendor.read_upstream(clone, after, "networks.json")
+
+
+# ---------------------------------------------------------------------------
 # The scheduled run (scripts/upstream-check.plist.template), not installed
 # ---------------------------------------------------------------------------
 
@@ -1233,8 +1548,10 @@ PUBLIC_LINES = (
     r"OK — origin/main: same vendored bytes, nothing to re-vendor",
     rf"UNREADABLE — origin/main: {_NAMES} cannot be derived without running"
     r" Execution Market's code; --check on a clone names where",
-    r"Fix: Execution Market writes what the SDK copies as literals, or publishes"
-    r" the table resolved: vendor_em\.py reads EM's code, it never runs it",
+    r"Fix: Execution Market publishes the table resolved in"
+    r" mcp_server/integrations/x402/network_registry\.sdk\.json at that ref, as it"
+    r" does since #803, or writes what the SDK copies as literals: vendor_em\.py"
+    r" reads EM's code, it never runs it",
     r"Fix: a re-vendor waits on the UNREADABLE line below: it derives every file"
     r" of vendor/em/, and refuses them all while one cannot be",
     r"ERROR — the check did not finish \([A-Za-z]+\); its message is left out of"
@@ -1541,8 +1858,8 @@ def test_public_log_keeps_a_drift_found_before_the_network_red(
         repo.as_uri(),
         str(clone),
     )
-    for path in vendor.UPSTREAM.values():  # the first round reaches EM
-        _git(clone, "show", f"{pinned}:{path}")
+    for name in vendor.UPSTREAM:  # the first round reaches EM
+        _git(clone, "show", f"{pinned}:{vendor.upstream_path(clone, pinned, name)}")
     _git(clone, "remote", "set-url", "origin", GITHUB_EM)
     ssh = {"GIT_SSH_COMMAND": _fake_ssh(tmp_path, "send disconnect: Broken pipe")}
 

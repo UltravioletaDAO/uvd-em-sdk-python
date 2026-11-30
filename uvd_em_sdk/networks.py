@@ -42,7 +42,7 @@ class NetworkInfo:
 
     name: str
     chain_id: int | None
-    network_type: str  # "evm" or "svm"
+    network_type: str  # "evm", "svm" or "near"
     tokens: tuple[TokenInfo, ...]
     has_escrow: bool = False
     has_operator: bool = False
@@ -205,6 +205,18 @@ NETWORKS: dict[str, NetworkInfo] = {
             ),
         ),
     ),
+    "near": NetworkInfo(
+        name="near",
+        chain_id=None,
+        network_type="near",
+        tokens=(
+            TokenInfo(
+                "USDC",
+                "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+                "USD Coin",
+            ),
+        ),
+    ),
     "hyperevm": NetworkInfo(
         name="hyperevm",
         chain_id=999,
@@ -235,9 +247,33 @@ NETWORKS: dict[str, NetworkInfo] = {
         network_type="evm",
         tokens=(
             TokenInfo("USDC", "0x3600000000000000000000000000000000000000", "USDC"),
+            TokenInfo("EURC", "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1", "EURC"),
         ),
         has_escrow=True,
         has_operator=True,
+    ),
+    "robinhood": NetworkInfo(
+        name="robinhood",
+        chain_id=4663,
+        network_type="evm",
+        tokens=(
+            TokenInfo(
+                "USDG", "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar"
+            ),
+        ),
+        has_escrow=True,
+        has_operator=True,
+    ),
+    "robinhood-testnet": NetworkInfo(
+        name="robinhood-testnet",
+        chain_id=46630,
+        network_type="evm",
+        tokens=(
+            TokenInfo(
+                "USDG", "0x7E955252E15c84f5768B83c41a71F9eba181802F", "Global Dollar"
+            ),
+        ),
+        is_testnet=True,
     ),
     "base-sepolia": NetworkInfo(
         name="base-sepolia",

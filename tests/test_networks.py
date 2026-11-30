@@ -59,6 +59,7 @@ class TestNetworkRegistry:
         assert "PYUSD" in tokens
         assert "AUSD" in tokens
         assert get_supported_tokens("nonexistent") == []
+        assert get_supported_tokens("arc") == ["USDC", "EURC"]  # EURC: 0.13.0
 
     def test_escrow_networks(self):
         escrow = get_escrow_networks()
@@ -66,24 +67,34 @@ class TestNetworkRegistry:
         assert "ethereum" in escrow
         assert "solana" not in escrow
 
-    def test_18_networks_total(self):
-        """SDK-37: full registry — 13 EVM mainnets + solana + 4 testnets.
+    def test_21_networks_total(self):
+        """SDK-37: full registry — 14 EVM mainnets + solana + near + 5 testnets.
 
         Arc made it 13 EVM mainnets (R5 of the Arc plan, 2026-09-23). EM-1
         gave it the generation-D escrow singleton and EM-2a EM's operator, so
-        it runs the full escrow lifecycle.
+        it runs the full escrow lifecycle. 0.13.0 vendors EM's resolved
+        registry (EM#803): near, robinhood (the 14th EVM mainnet, with
+        production's escrow and operator) and robinhood-testnet, which EM's
+        module builds by a call and the ast reading could not see.
         """
-        assert len(NETWORKS) == 18
-        for name in ("hyperevm", "unichain", "scroll"):
+        assert len(NETWORKS) == 21
+        for name in ("hyperevm", "unichain", "scroll", "near"):
             assert name in NETWORKS
             assert not NETWORKS[name].has_escrow
         assert NETWORKS["arc"].has_escrow is True
         assert NETWORKS["arc"].has_operator is True
         assert has_escrow_support("arc") is True
+        assert NETWORKS["near"].network_type == "near"
+        assert NETWORKS["near"].chain_id is None
+        assert get_chain_id("robinhood") == 4663
+        assert has_escrow_support("robinhood") is True
+        assert get_chain_id("robinhood-testnet") == 46630
+        assert has_escrow_support("robinhood-testnet") is False
 
     def test_testnet_flags(self):
         testnets = {n for n, net in NETWORKS.items() if net.is_testnet}
         assert testnets == {
+            "robinhood-testnet",
             "base-sepolia",
             "ethereum-sepolia",
             "polygon-amoy",
@@ -101,12 +112,13 @@ class TestNetworkRegistry:
         assert has_escrow_support("base") is True
         assert has_escrow_support("solana") is False
         assert has_escrow_support("nonexistent") is False
-        # 12 networks carry the escrow singleton (arc since EM-1); only the 10
-        # mainnets with a deployed operator (arc since EM-2a) support the full
-        # lifecycle.
-        assert sum(1 for n in NETWORKS.values() if n.has_escrow) == 12
-        assert len(get_escrow_networks()) == 10
+        # 13 networks carry the escrow singleton (arc since EM-1, robinhood
+        # since 0.13.0); only the 11 mainnets with a deployed operator (arc
+        # since EM-2a) support the full lifecycle.
+        assert sum(1 for n in NETWORKS.values() if n.has_escrow) == 13
+        assert len(get_escrow_networks()) == 11
         assert "arc" in get_escrow_networks()
+        assert "robinhood" in get_escrow_networks()
         assert set(get_escrow_networks()) == {
             n for n in NETWORKS if has_escrow_support(n)
         }

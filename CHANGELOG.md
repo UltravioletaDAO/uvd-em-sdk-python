@@ -1,6 +1,41 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0] — unreleased
+
+Execution Market #803 publishes its network registry already resolved
+(`mcp_server/integrations/x402/network_registry.sdk.json`): what this SDK
+copies, with the two entries EM builds by a call (`robinhood` and
+`robinhood-testnet`, whose escrow and operator come from the deployment's
+environment) resolved under production's deployment configuration, and EM's
+CI fails when the file is stale. `scripts/vendor_em.py` reads it, and
+`vendor/em/` is re-vendored at EM `b3b9cd8f32b3` (2026-11-30, the merge of
+#803): `vendor_em.py --check` against EM's `main` is green again.
+
+### Added
+
+- `uvd_em_sdk.NETWORKS` gains the three networks EM added since the previous
+  pin (`8bce8dbb77b7`, 2026-10-12): `near` (`network_type` `"near"`, no chain
+  id, USDC, no escrow), `robinhood` (chain 4663, USDG, with escrow and
+  operator: `has_escrow_support("robinhood")` is `True` and it is in
+  `get_escrow_networks()`) and `robinhood-testnet` (chain 46630, USDG, a
+  testnet, no escrow). `arc` gains EURC. The other networks are unchanged,
+  and so are `vendor/em/enums.json`, `retry.json` and
+  `feedback-delegate.json`. `DEFAULT_ENABLED` is not vendored and does not
+  change.
+
+### Changed
+
+- `scripts/vendor_em.py` derives `vendor/em/networks.json` from EM's resolved
+  registry wherever the commit has it, reduced as before (`NETWORK_KEYS`,
+  `TOKEN_KEYS`, escrow and operator to whether they resolve). A registry
+  whose `copied_keys` leaves out a key the SDK copies is refused: an entry
+  without it would read as one EM gives none. At a commit without it (older
+  than EM#803) the module is read with `ast`, as before, and the run says so
+  (a `NOTE` line; `--public-log` leaves it out, SOURCE already names the file
+  read). Whether a commit has it is asked of the tree (`git ls-tree`), so the
+  weekly run's blobless clone fetches nothing more. SOURCE's
+  `networks.json from:` names the file read. `UNREADABLE` can now only come
+  from a commit without the resolved registry, and its `Fix:` line names it.
 
 ### Fixed
 
@@ -34,6 +69,19 @@
   still `UPSTREAM DRIFT`, and red when it is all the check finds; a
   re-vendor refuses it and leaves `vendor/em/` as it was; `--public-log`
   keeps red any finding said before the network failed.
+- `tests/test_vendor_em.py`, against a fake EM whose first commit has no
+  resolved registry and whose second adds it and builds an entry by a call
+  (as EM went past #803): the second is read from the registry, the entry
+  resolved and the bytes the module's; the first from the module, with a
+  `NOTE` when vendored and on a clone, none in a public log; `--check` is
+  green from the first pinned to the second, and red, without the data, for
+  a token, a network or an operator the registry changes; a module edited
+  without its registry is not read; a registry that leaves out a copied key,
+  or is not shaped as one, is refused; and whether a commit has it is
+  answered in a blobless clone whose remote is gone.
+- `tests/test_networks.py`: 21 networks, `robinhood-testnet` among the
+  testnets, 13 with the escrow singleton and 11 with the full lifecycle
+  (`robinhood` among them), arc's EURC.
 
 ## [0.12.0] — 2026-11-30
 

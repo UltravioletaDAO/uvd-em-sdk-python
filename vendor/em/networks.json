@@ -192,6 +192,17 @@
       }
     }
   },
+  "near": {
+    "chain_id": null,
+    "network_type": "near",
+    "tokens": {
+      "USDC": {
+        "address": "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+        "name": "USD Coin",
+        "decimals": 6
+      }
+    }
+  },
   "hyperevm": {
     "chain_id": 999,
     "network_type": "evm",
@@ -233,10 +244,41 @@
         "address": "0x3600000000000000000000000000000000000000",
         "name": "USDC",
         "decimals": 6
+      },
+      "EURC": {
+        "address": "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1",
+        "name": "EURC",
+        "decimals": 6
       }
     },
     "escrow": true,
     "operator": true
+  },
+  "robinhood": {
+    "chain_id": 4663,
+    "network_type": "evm",
+    "tokens": {
+      "USDG": {
+        "address": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+        "name": "Global Dollar",
+        "decimals": 6
+      }
+    },
+    "escrow": true,
+    "operator": true
+  },
+  "robinhood-testnet": {
+    "chain_id": 46630,
+    "network_type": "evm",
+    "tokens": {
+      "USDG": {
+        "address": "0x7E955252E15c84f5768B83c41a71F9eba181802F",
+        "name": "Global Dollar",
+        "decimals": 6
+      }
+    },
+    "escrow": false,
+    "operator": false
   },
   "base-sepolia": {
     "chain_id": 84532,
